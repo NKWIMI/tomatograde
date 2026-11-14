@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grader · TomatoGrade</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E🍅%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/css/style.css">
+<script src="/static/js/common.js"></script>
+</head>
+<body>
+<main>
+  <div class="page-head">
+    <div>
+      <h1>Inspect tomatoes</h1>
+      <p class="lead">Upload a photo to get its quality grade, confidence and an explanation of what the model looked at.</p>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button class="active" data-tab="single" role="tab">Single image</button>
+    <button data-tab="batch" role="tab">Batch (up to 20)</button>
+  </div>
+
+  <!-- Single image -->
+  <section id="tab-single" class="grid-2">
+    <div>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/jpeg,image/png,image/webp" hidden>
+        <div id="drop-body">
+          <div class="icon">📷</div>
+          <div class="title">Click to choose a photo, or drop it here</div>
+          <div class="muted small">JPEG, PNG or WEBP · max 5 MB · on a phone you can use the camera</div>
+        </div>
+      </label>
+      <div style="margin:16px 0 0">
+        <label class="check"><input type="checkbox" id="explain" checked> Explain the result (Grad-CAM heatmap)</label>
+      </div>
+      <button class="btn btn-primary btn-block" id="go" style="margin-top:16px" disabled>Grade this tomato</button>
+    </div>
+
+    <div class="card" id="result">
+      <div class="empty"><div class="icon">🍅</div>Your result will appear here.</div>
+    </div>
+  </section>
+
+  <!-- Batch -->
+  <section id="tab-batch" hidden>
+    <div class="card">
+      <div class="toolbar">
+        <label class="btn"><input type="file" id="batch-files" accept="image/jpeg,image/png,image/webp" multiple hidden>Choose images…</label>
+        <span class="muted small" id="batch-count">No images selected</span>
+        <span class="spacer"></span>
+        <button class="btn btn-primary" id="batch-go" disabled>Grade all</button>
+      </div>
+      <div id="batch-summary"></div>
+      <div id="batch-result"><div class="empty"><div class="icon">🧺</div>Grade a whole crate at once: select several photos.</div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+let classes = [];
+TG.model().then(m => { if (m) classes = m.classes; });
+
+// ----- tabs -----
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("active", x === b));
+  document.getElementById("tab-single").hidden = b.dataset.tab !== "single";
+  document.getElementById("tab-batch").hidden = b.dataset.tab !== "batch";
+}));
+
+// ----- single image -----
+const fileInput = document.getElementById("file"), drop = document.getElementById("drop");
+const go = document.getElementById("go"), result = document.getElementById("result");
+let chosen = null, previewUrl = null;
+
+function choose(file) {
+  if (!file) return;
+  chosen = file;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = URL.createObjectURL(file);
+  document.getElementById("drop-body").innerHTML =
+    `<img class="preview" src="${previewUrl}" alt="Selected photo"><div class="muted small">${TG.esc(file.name)} · click to change</div>`;
+  go.disabled = false;
+}
+fileInput.addEventListener("change", e => choose(e.target.files[0]));
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); choose(e.dataTransfer.files[0]); });
+
+go.addEventListener("click", async () => {
+  if (!chosen) return;
+  go.disabled = true; go.textContent = "Grading…";
+  const form = new FormData();
+  form.append("file", chosen);
+  form.append("explain", document.getElementById("explain").checked);
+  try {
+    const res = await fetch("/api/predict", { method: "POST", body: form });
+    if (!res.ok) { result.innerHTML = `<div class="error">${TG.esc(await TG.errorText(res))}</div>`; return; }
+    renderResult(await res.json());
+  } catch {
+    result.innerHTML = `<div class="error">Could not reach the server.</div>`;
+  } finally {
+    go.disabled = false; go.textContent = "Grade this tomato";
+  }
+});
+
+function renderResult(d) {
+  const bars = d.top_k.map(r => `
+    <div class="bar-row"><span class="name">${TG.esc(r.label)}</span>
+      <div class="track"><div style="width:${r.confidence * 100}%;background:${TG.colorFor(r.label, classes)}"></div></div>
+      <span class="val num">${TG.pct(r.confidence)}</span></div>`).join("");
+  const images = d.heatmap ? `
+    <div class="images">
+      <figure><img src="${previewUrl}" alt="Original photo"><figcaption>Original</figcaption></figure>
+      <figure><img src="${d.heatmap}" alt="Grad-CAM heatmap"><figcaption>Where the model looked (red/yellow = most important)</figcaption></figure>
+    </div>` : "";
+  result.innerHTML = `
+    <div class="muted small">Predicted grade</div>
+    ${TG.gradeHTML(d.prediction, classes, "grade-lg")}
+    <div class="meta-row">
+      ${TG.statusHTML(d.needs_review)}
+      <span>Confidence <b class="num">${TG.pct(d.confidence)}</b></span>
+      <span class="num">${d.latency_ms} ms</span>
+      <span class="muted">#${d.id}</span>
+    </div>
+    <h3>All grades</h3>${bars}
+    ${d.needs_review ? `<p class="small muted" style="margin:12px 0 0">The model is not confident enough; a person should check this tomato.</p>` : ""}
+    ${images}`;
+}
+
+// ----- batch -----
+const batchInput = document.getElementById("batch-files"), batchGo = document.getElementById("batch-go");
+batchInput.addEventListener("change", () => {
+  const n = batchInput.files.length;
+  document.getElementById("batch-count").textContent = n ? `${n} image${n > 1 ? "s" : ""} selected` : "No images selected";
+  batchGo.disabled = n === 0;
+});
+
+batchGo.addEventListener("click", async () => {
+  const files = [...batchInput.files];
+  if (files.length > 20) { TG.toast("Please choose 20 images or fewer."); return; }
+  batchGo.disabled = true; batchGo.textContent = "Grading…";
+  const form = new FormData();
+  files.forEach(f => form.append("files", f));
+  const out = document.getElementById("batch-result"), summary = document.getElementById("batch-summary");
+  try {
+    const res = await fetch("/api/predict/batch", { method: "POST", body: form });
+    if (!res.ok) { out.innerHTML = `<div class="error">${TG.esc(await TG.errorText(res))}</div>`; return; }
+    const { results, errors } = await res.json();
+    const counts = {};
+    results.forEach(r => counts[r.prediction] = (counts[r.prediction] || 0) + 1);
+    const review = results.filter(r => r.needs_review).length;
+    summary.innerHTML = `<div class="meta-row" style="margin-top:0">
+      <span><b class="num">${results.length}</b> graded</span>
+      ${Object.entries(counts).map(([l, n]) => `<span>${TG.gradeHTML(l, classes)} <b class="num">${n}</b></span>`).join("")}
+      ${review ? `<span class="status warning">${review} need review</span>` : `<span class="status good">All confident</span>`}
+    </div>`;
+    out.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th></th><th>File</th><th>Grade</th><th class="right">Confidence</th><th>Status</th></tr></thead>
+      <tbody>${results.map(r => `<tr>
+        <td><img class="thumb" src="${URL.createObjectURL(files.find(f => f.name === r.filename) || files[0])}" alt=""></td>
+        <td>${TG.esc(r.filename)}</td><td>${TG.gradeHTML(r.prediction, classes)}</td>
+        <td class="right num">${TG.pct(r.confidence)}</td><td>${TG.statusHTML(r.needs_review)}</td></tr>`).join("")}
+      </tbody></table></div>
+      ${errors.map(e => `<div class="error" style="margin-top:10px">${TG.esc(e.error)}</div>`).join("")}`;
+  } catch {
+    out.innerHTML = `<div class="error">Could not reach the server.</div>`;
+  } finally {
+    batchGo.disabled = false; batchGo.textContent = "Grade all";
+  }
+});
+</script>
+</body>
+</html>

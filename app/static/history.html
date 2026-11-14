@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History · TomatoGrade</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E🍅%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/css/style.css">
+<script src="/static/js/common.js"></script>
+</head>
+<body>
+<main>
+  <div class="page-head">
+    <div>
+      <h1>Inspection history</h1>
+      <p class="lead">Every graded tomato is saved. Filter, review flagged items, or export everything to CSV.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <select id="f-label" aria-label="Filter by grade"><option value="">All grades</option></select>
+      <label class="check"><input type="checkbox" id="f-review"> Needs review only</label>
+      <span class="spacer"></span>
+      <a class="btn" href="/api/history/export.csv">⬇ Export CSV</a>
+      <button class="btn btn-danger" id="clear">Clear history</button>
+    </div>
+    <div id="table"></div>
+    <div class="pager">
+      <span id="range" class="num"></span>
+      <span><button class="btn" id="prev">← Previous</button> <button class="btn" id="next">Next →</button></span>
+    </div>
+  </div>
+</main>
+
+<script>
+const PAGE = 15;
+let offset = 0, classes = [], confirmClear = false;
+
+TG.model().then(m => {
+  if (!m) return;
+  classes = m.classes;
+  document.getElementById("f-label").insertAdjacentHTML("beforeend",
+    classes.map(c => `<option value="${TG.esc(c)}">${TG.esc(c[0].toUpperCase() + c.slice(1))}</option>`).join(""));
+  load();
+});
+
+async function load() {
+  const params = new URLSearchParams({ limit: PAGE, offset });
+  const label = document.getElementById("f-label").value;
+  if (label) params.set("label", label);
+  if (document.getElementById("f-review").checked) params.set("review_only", "true");
+  const { total, items } = await (await fetch(`/api/history?${params}`)).json();
+
+  document.getElementById("table").innerHTML = items.length ? `<div class="table-wrap"><table>
+    <thead><tr><th></th><th>#</th><th>Time</th><th>File</th><th>Grade</th><th class="right">Confidence</th><th>Status</th><th class="right">Latency</th></tr></thead>
+    <tbody>${items.map(r => `<tr>
+      <td>${r.thumbnail ? `<img class="thumb" src="${r.thumbnail}" alt="">` : ""}</td>
+      <td class="muted num">${r.id}</td><td>${TG.timeHTML(r.created_at)}</td>
+      <td>${TG.esc(r.filename || "–")}</td><td>${TG.gradeHTML(r.label, classes)}</td>
+      <td class="right num">${TG.pct(r.confidence)}</td><td>${TG.statusHTML(r.needs_review)}</td>
+      <td class="right num muted">${r.latency_ms} ms</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty"><div class="icon">🗂️</div>No inspections yet. <a href="/">Grade your first tomato</a>.</div>`;
+
+  document.getElementById("range").textContent = total ? `${offset + 1}–${Math.min(offset + PAGE, total)} of ${total}` : "";
+  document.getElementById("prev").disabled = offset === 0;
+  document.getElementById("next").disabled = offset + PAGE >= total;
+}
+
+document.getElementById("f-label").addEventListener("change", () => { offset = 0; load(); });
+document.getElementById("f-review").addEventListener("change", () => { offset = 0; load(); });
+document.getElementById("prev").addEventListener("click", () => { offset = Math.max(0, offset - PAGE); load(); });
+document.getElementById("next").addEventListener("click", () => { offset += PAGE; load(); });
+
+// Two-click confirmation instead of a blocking browser dialog.
+const clearBtn = document.getElementById("clear");
+clearBtn.addEventListener("click", async () => {
+  if (!confirmClear) {
+    confirmClear = true; clearBtn.textContent = "Click again to delete all";
+    setTimeout(() => { confirmClear = false; clearBtn.textContent = "Clear history"; }, 3000);
+    return;
+  }
+  const { deleted } = await (await fetch("/api/history", { method: "DELETE" })).json();
+  confirmClear = false; clearBtn.textContent = "Clear history";
+  TG.toast(`Deleted ${deleted} record${deleted === 1 ? "" : "s"}`);
+  offset = 0; load();
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,179 @@
+"""TomatoGrade: FastAPI service for tomato quality inspection."""
+from __future__ import annotations
+
+import csv
+import io
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import UnidentifiedImageError
+
+from app.db import HistoryStore
+from app.model import TomatoGrader, make_thumbnail
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("tomato-grader")
+
+MODEL_PATH = os.getenv("MODEL_PATH", "model/tomato_grader.pt")
+DB_PATH = os.getenv("DB_PATH", "storage/history.db")
+REVIEW_THRESHOLD = float(os.getenv("REVIEW_THRESHOLD", "0.6"))
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per image
+MAX_BATCH = 20
+ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
+STATIC_DIR = Path(__file__).parent / "static"
+
+state: dict = {"grader": None, "load_error": None, "history": None}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    state["history"] = HistoryStore(DB_PATH)
+    try:
+        state["grader"] = TomatoGrader(MODEL_PATH)
+        log.info("Model loaded: %s, classes=%s", state["grader"].arch, state["grader"].classes)
+    except Exception as exc:  # keep the server up so /health can report the problem
+        state["grader"], state["load_error"] = None, str(exc)
+        log.error("Model failed to load: %s", exc)
+    yield
+
+
+app = FastAPI(
+    title="TomatoGrade API",
+    description="Tomato quality inspection with a CNN: grading, Grad-CAM explanations, history and statistics.",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+# ---------- Pages ----------
+def _page(name: str):
+    return FileResponse(STATIC_DIR / f"{name}.html")
+
+
+@app.get("/", include_in_schema=False)
+def page_grader():
+    return _page("index")
+
+
+@app.get("/history", include_in_schema=False)
+def page_history():
+    return _page("history")
+
+
+@app.get("/dashboard", include_in_schema=False)
+def page_dashboard():
+    return _page("dashboard")
+
+
+@app.get("/about", include_in_schema=False)
+def page_about():
+    return _page("about")
+
+
+# ---------- API ----------
+def _grader() -> TomatoGrader:
+    if state["grader"] is None:
+        raise HTTPException(status_code=503, detail="Model is not loaded. Check /health.")
+    return state["grader"]
+
+
+async def _grade_upload(file: UploadFile, explain: bool) -> dict:
+    grader = _grader()
+    if file.content_type not in ALLOWED_TYPES:
+        raise HTTPException(status_code=415, detail=f"{file.filename}: please upload a JPEG, PNG or WEBP image.")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"{file.filename}: image is too large (max 5 MB).")
+
+    start = time.perf_counter()
+    try:
+        result = grader.predict(data, explain=explain)
+        thumb = make_thumbnail(data)
+    except UnidentifiedImageError:
+        raise HTTPException(status_code=400, detail=f"{file.filename}: not a valid image.")
+    latency_ms = round((time.perf_counter() - start) * 1000, 1)
+
+    needs_review = result["confidence"] < REVIEW_THRESHOLD
+    record_id = state["history"].add(filename=file.filename, result=result, latency_ms=latency_ms,
+                                     needs_review=needs_review, thumbnail=thumb)
+    log.info("id=%s prediction=%s confidence=%.3f review=%s latency_ms=%s",
+             record_id, result["prediction"], result["confidence"], needs_review, latency_ms)
+    return {"id": record_id, "filename": file.filename, **result,
+            "needs_review": needs_review, "latency_ms": latency_ms}
+
+
+@app.get("/health", tags=["system"])
+def health():
+    grader = state["grader"]
+    return {
+        "status": "ok" if grader else "model_not_loaded",
+        "model": grader.arch if grader else None,
+        "classes": grader.classes if grader else None,
+        "error": state["load_error"],
+    }
+
+
+@app.get("/api/model", tags=["system"])
+def model_info():
+    g = _grader()
+    return {"architecture": g.arch, "classes": g.classes, "num_parameters": g.num_parameters,
+            "val_accuracy": g.val_accuracy, "review_threshold": REVIEW_THRESHOLD,
+            "input_size": 224, "max_batch": MAX_BATCH}
+
+
+@app.post("/api/predict", tags=["grading"])
+async def predict(file: UploadFile = File(...), explain: bool = Form(False)):
+    """Grade one image. Set `explain=true` to also get a Grad-CAM heatmap."""
+    return await _grade_upload(file, explain)
+
+
+@app.post("/api/predict/batch", tags=["grading"])
+async def predict_batch(files: list[UploadFile] = File(...)):
+    """Grade up to 20 images at once. Invalid files are reported without stopping the batch."""
+    if len(files) > MAX_BATCH:
+        raise HTTPException(status_code=413, detail=f"Maximum {MAX_BATCH} images per batch.")
+    results, errors = [], []
+    for f in files:
+        try:
+            results.append(await _grade_upload(f, explain=False))
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                raise
+            errors.append({"filename": f.filename, "error": exc.detail})
+    return {"results": results, "errors": errors}
+
+
+@app.get("/api/history", tags=["history"])
+def history(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+            label: str | None = None, review_only: bool = False):
+    return state["history"].list(limit=limit, offset=offset, label=label, review_only=review_only)
+
+
+@app.get("/api/history/export.csv", tags=["history"])
+def export_csv():
+    rows = state["history"].all_rows()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "created_at_utc", "filename", "grade", "confidence", "needs_review", "latency_ms"])
+    for r in rows:
+        writer.writerow([r["id"], r["created_at"], r["filename"], r["label"], r["confidence"],
+                         r["needs_review"], r["latency_ms"]])
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=tomato_history.csv"})
+
+
+@app.delete("/api/history", tags=["history"])
+def clear_history():
+    return {"deleted": state["history"].clear()}
+
+
+@app.get("/api/stats", tags=["history"])
+def stats(days: int = Query(14, ge=1, le=90)):
+    return state["history"].stats(days=days)

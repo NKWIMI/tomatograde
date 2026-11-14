@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About · TomatoGrade</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E🍅%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/css/style.css">
+<script src="/static/js/common.js"></script>
+</head>
+<body>
+<main>
+  <div class="page-head">
+    <div>
+      <h1>About TomatoGrade</h1>
+      <p class="lead">Automated tomato quality inspection with a convolutional neural network and explainable AI.</p>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>Model card</h2>
+      <dl class="kv" id="model-card"><dt>Status</dt><dd>Loading…</dd></dl>
+    </div>
+
+    <div class="card">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><b>Preprocess.</b> The photo is resized and center-cropped to 224×224 pixels and normalized.</li>
+        <li><b>Classify.</b> A CNN fine-tuned from ImageNet weights (transfer learning) outputs a probability for each grade.</li>
+        <li><b>Flag uncertainty.</b> If the top probability is below the review threshold, the tomato is flagged for a person to check.</li>
+        <li><b>Explain.</b> Grad-CAM highlights the image regions that drove the decision, so inspectors can see <i>why</i>.</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h2>Research background</h2>
+      <p style="margin-top:0">This application builds on the paper <i>“A Cost-Aware Comparative Study of Deep Learning Models for Industrial Tomato Quality Grading,”</i> which compared CNN architectures for accuracy against computational cost.</p>
+      <p class="muted small" style="margin-bottom:0">The deployed model favors a lightweight architecture so that inspection stays fast on ordinary CPUs, as it would need to on a packing line.</p>
+    </div>
+
+    <div class="card">
+      <h2>Built with</h2>
+      <div class="chips">
+        <span class="chip">Python</span><span class="chip">PyTorch</span><span class="chip">torchvision</span>
+        <span class="chip">FastAPI</span><span class="chip">SQLite</span><span class="chip">Grad-CAM</span>
+        <span class="chip">Docker</span><span class="chip">pytest</span><span class="chip">Hugging Face Spaces</span>
+      </div>
+      <h3 style="margin-top:20px">API</h3>
+      <p class="small" style="margin:0">Every feature is available through a REST API: <code>POST /api/predict</code>, <code>POST /api/predict/batch</code>,
+        <code>GET /api/history</code>, <code>GET /api/stats</code>. Try it in the <a href="/docs" target="_blank" rel="noopener">interactive documentation</a>.</p>
+    </div>
+  </div>
+</main>
+
+<script>
+TG.model().then(m => {
+  const el = document.getElementById("model-card");
+  if (!m) { el.innerHTML = `<dt>Status</dt><dd>Model not loaded. Check <a href="/health">/health</a>.</dd>`; return; }
+  el.innerHTML = `
+    <dt>Architecture</dt><dd>${TG.esc(m.architecture)}</dd>
+    <dt>Parameters</dt><dd class="num">${(m.num_parameters / 1e6).toFixed(2)} M</dd>
+    <dt>Grades</dt><dd>${m.classes.map(c => TG.gradeHTML(c, m.classes)).join("&nbsp;&nbsp; ")}</dd>
+    <dt>Validation accuracy</dt><dd class="num">${m.val_accuracy == null ? "–" : TG.pct(m.val_accuracy)}</dd>
+    <dt>Review threshold</dt><dd class="num">Confidence below ${TG.pct(m.review_threshold, 0)}</dd>
+    <dt>Input size</dt><dd class="num">${m.input_size} × ${m.input_size} px</dd>
+    <dt>Batch limit</dt><dd class="num">${m.max_batch} images</dd>`;
+});
+</script>
+</body>
+</html>
