@@ -10,13 +10,12 @@ pinned: false
 
 # 🍅 TomatoGrade: tomato quality inspection with explainable AI
 
+[![tests](https://github.com/NKWIMI/tomatograde/actions/workflows/tests.yml/badge.svg)](https://github.com/NKWIMI/tomatograde/actions/workflows/tests.yml)
+![validation accuracy](https://img.shields.io/badge/validation%20accuracy-97.5%25-brightgreen)
+
 A full-stack AI application that grades tomato quality from photos with a fine-tuned CNN (PyTorch), explains each decision with **Grad-CAM**, flags uncertain cases for human review, and keeps a searchable inspection history with a quality dashboard.
 
 Based on my research paper *"A Cost-Aware Comparative Study of Deep Learning Models for Industrial Tomato Quality Grading."*
-
-**Live demo:** _add your Hugging Face Spaces link here_
-
-_Add screenshots here: Grader, Dashboard, History._
 
 ## Features
 | Page | What it does |
@@ -104,4 +103,13 @@ Note: on free Hugging Face Spaces the disk is temporary, so history resets when 
 - 14 automated tests covering every endpoint and both architectures, using a temporary model and database
 
 ## Results
-_Add your validation accuracy, a confusion matrix and example predictions with heatmaps here._
+The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the [Tomato Quality Classification](https://huggingface.co/datasets/Project-AgML/tomato_quality_classification) dataset (Khatun et al., 2023, CC-BY-4.0): **1,986 real tomato photos**, split 80/20 (stratified, seed 42) into **1,588 for training** and **398 for validation**. The validation photos were never used for training.
+
+| | |
+|---|---|
+| Model | MobileNetV3-Small, pretrained on ImageNet, fine-tuned (transfer learning) |
+| Classes | `fresh`, `rotten` |
+| **Validation accuracy** | **97.5%** (388 of 398 photos graded correctly) |
+| Uncertain predictions | Below 60% confidence → flagged *Needs review* for a human |
+
+The accuracy is stored inside the model file and shown live on the app's **About** page. All 14 tests run automatically on every push with GitHub Actions.
