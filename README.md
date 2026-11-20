@@ -113,3 +113,18 @@ The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the
 | Uncertain predictions | Below 60% confidence → flagged *Needs review* for a human |
 
 The accuracy is stored inside the model file and shown live on the app's **About** page. All 14 tests run automatically on every push with GitHub Actions.
+
+## Known limitations
+While recording the demo video, I tested the app on photos that look different from the training data, and found two failure cases:
+
+| Input | Expected | Model output | Why it happens |
+|---|---|---|---|
+| A tomato covered in white-grey mould, on a white background | Rotten | **Fresh, 76.5%**, not flagged for review | The training photos rarely show this kind of mould on a light background, so the model has not learned it |
+| A screenshot of a mobile app (not a tomato) | Rejected | **Fresh, 76.4%** | The model only knows two classes, so it must answer *fresh* or *rotten* for any image |
+
+Both results were above the 60% review threshold, so the *Needs review* flag did not catch them. The 97.5% accuracy above is measured on photos similar to the training set; it does not cover these cases.
+
+**Planned improvements**
+- Add more varied training photos: different moulds, backgrounds and lighting
+- Add a check that rejects images that are not tomatoes, before grading
+- Review the confidence threshold against these failure cases
