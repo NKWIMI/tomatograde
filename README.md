@@ -127,4 +127,14 @@ Both results were above the 60% review threshold, so the *Needs review* flag did
 **Planned improvements**
 - Add more varied training photos: different moulds, backgrounds and lighting
 - Add a check that rejects images that are not tomatoes, before grading
-- Review the confidence threshold against these failure cases
+- Choose the review threshold from data (tool added, see below)
+
+**Choosing the review threshold from data**
+
+A higher threshold catches more mistakes but sends more photos to a human. To see this trade-off on labelled photos (one sub-folder per class, like `data/val`):
+
+```bash
+python -m app.threshold_report --data data/val --csv threshold_report.csv
+```
+
+For each threshold from 0.50 to 0.95, it prints how many photos would be flagged *Needs review*, how many wrong predictions would still pass, and the accuracy of the photos accepted automatically. Then set the chosen value with `REVIEW_THRESHOLD`.
