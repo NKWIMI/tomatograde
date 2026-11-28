@@ -36,6 +36,16 @@ def _target_layer(model: torch.nn.Module, arch: str) -> torch.nn.Module:
     return model.features[-1] if arch == "mobilenet_v3_small" else model.layer4
 
 
+def tomato_score(features: torch.Tensor, centroids: torch.Tensor) -> torch.Tensor:
+    """How far an image is from the training tomatoes: 1 - best cosine similarity to a class centroid.
+
+    `features` is (N, D) pooled backbone features, `centroids` is (C, D) L2-normalised.
+    0 means "looks exactly like an average training photo"; higher means more unusual.
+    """
+    feats = torch.nn.functional.normalize(features, dim=1)
+    return 1.0 - (feats @ centroids.T).max(dim=1).values
+
+
 def _to_data_url(img: Image.Image, fmt: str = "PNG", quality: int = 85) -> str:
     buf = io.BytesIO()
     img.save(buf, format=fmt, quality=quality)
@@ -74,6 +84,31 @@ class TomatoGrader:
         self.model.load_state_dict(ckpt["state_dict"])
         self.model.eval()
         self.num_parameters = sum(p.numel() for p in self.model.parameters())
+        # Optional "is this a tomato?" check, added by app/ood_calibration.py.
+        ood = ckpt.get("ood")
+        self.centroids: torch.Tensor | None = ood["centroids"].float() if ood else None
+        self.ood_threshold: float | None = float(ood["threshold"]) if ood else None
+
+    @property
+    def tomato_check_enabled(self) -> bool:
+        return self.centroids is not None
+
+    def logits_and_features(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """One forward pass returning the class logits and the pooled backbone features."""
+        store: dict = {}
+        handle = self.model.avgpool.register_forward_hook(lambda _m, _i, out: store.__setitem__("f", out))
+        try:
+            logits = self.model(tensor)
+        finally:
+            handle.remove()
+        return logits, store["f"].flatten(1)
+
+    def _tomato_check(self, features: torch.Tensor, threshold: float | None) -> dict:
+        if self.centroids is None:
+            return {"is_tomato": None, "ood_score": None}
+        score = float(tomato_score(features.detach(), self.centroids)[0])
+        limit = self.ood_threshold if threshold is None else threshold
+        return {"is_tomato": score <= limit, "ood_score": round(score, 4)}
 
     def _rank(self, logits: torch.Tensor, top_k: int) -> dict:
         probs = torch.softmax(logits, dim=1)[0]
@@ -82,13 +117,21 @@ class TomatoGrader:
                   for v, i in zip(values.tolist(), indices.tolist())]
         return {"prediction": ranked[0]["label"], "confidence": ranked[0]["confidence"], "top_k": ranked}
 
-    def predict(self, image_bytes: bytes, top_k: int = 3, explain: bool = False) -> dict:
+    def predict(self, image_bytes: bytes, top_k: int = 3, explain: bool = False,
+                ood_threshold: float | None = None) -> dict:
+        """Grade one image.
+
+        The result also has `is_tomato` (True/False, or None when the checkpoint has no
+        calibration) and `ood_score`. When `is_tomato` is False, no heatmap is computed.
+        """
         image = RESIZE_CROP(Image.open(io.BytesIO(image_bytes)).convert("RGB"))
         tensor = TO_TENSOR(image).unsqueeze(0)
 
-        if not explain:
-            with torch.inference_mode():
-                return self._rank(self.model(tensor), top_k)
+        with torch.inference_mode():
+            logits, features = self.logits_and_features(tensor)
+        result = {**self._rank(logits, top_k), **self._tomato_check(features, ood_threshold)}
+        if not explain or result["is_tomato"] is False:
+            return result
 
         # Grad-CAM: which regions of the image pushed the model toward its answer.
         store: dict = {}
@@ -102,7 +145,6 @@ class TomatoGrader:
         try:
             with torch.enable_grad():
                 logits = self.model(tensor)
-                result = self._rank(logits.detach(), top_k)
                 cls = self.classes.index(result["prediction"])
                 self.model.zero_grad()
                 logits[0, cls].backward()

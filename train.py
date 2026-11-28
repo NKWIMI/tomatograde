@@ -8,6 +8,7 @@ Expected folder layout (one sub-folder per grade):
 Usage:
     python train.py --data data --epochs 10 --arch mobilenet_v3_small
 The trained model is saved to model/tomato_grader.pt, which the API loads.
+It also calibrates the "is this a tomato?" check (see app/ood_calibration.py).
 """
 from __future__ import annotations
 
@@ -98,6 +99,12 @@ def main() -> None:
                 "val_accuracy": acc,
             }, args.out)
     print(f"Best val accuracy {best_acc:.3f}; saved to {args.out}")
+
+    # Teach the app what a tomato photo looks like, so it can reject other images.
+    from app.ood_calibration import calibrate
+    summary = calibrate(args.out, Path(args.data) / "train", Path(args.data) / "val")
+    print(f"Tomato check calibrated: threshold={summary['threshold']}, "
+          f"{summary['val_rejected']} of {summary['val_images']} validation photos would be rejected")
 
 
 if __name__ == "__main__":

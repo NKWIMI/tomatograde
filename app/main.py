@@ -23,6 +23,9 @@ log = logging.getLogger("tomato-grader")
 MODEL_PATH = os.getenv("MODEL_PATH", "model/tomato_grader.pt")
 DB_PATH = os.getenv("DB_PATH", "storage/history.db")
 REVIEW_THRESHOLD = float(os.getenv("REVIEW_THRESHOLD", "0.6"))
+# Optional override of the "is this a tomato?" threshold stored in the checkpoint.
+_ood_env = os.getenv("NOT_TOMATO_THRESHOLD")
+NOT_TOMATO_THRESHOLD = float(_ood_env) if _ood_env else None
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per image
 MAX_BATCH = 20
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -36,7 +39,8 @@ async def lifespan(app: FastAPI):
     state["history"] = HistoryStore(DB_PATH)
     try:
         state["grader"] = TomatoGrader(MODEL_PATH)
-        log.info("Model loaded: %s, classes=%s", state["grader"].arch, state["grader"].classes)
+        log.info("Model loaded: %s, classes=%s, tomato check=%s", state["grader"].arch,
+                 state["grader"].classes, "on" if state["grader"].tomato_check_enabled else "off (not calibrated)")
     except Exception as exc:  # keep the server up so /health can report the problem
         state["grader"], state["load_error"] = None, str(exc)
         log.error("Model failed to load: %s", exc)
@@ -94,10 +98,15 @@ async def _grade_upload(file: UploadFile, explain: bool) -> dict:
 
     start = time.perf_counter()
     try:
-        result = grader.predict(data, explain=explain)
-        thumb = make_thumbnail(data)
+        result = grader.predict(data, explain=explain, ood_threshold=NOT_TOMATO_THRESHOLD)
     except UnidentifiedImageError:
         raise HTTPException(status_code=400, detail=f"{file.filename}: not a valid image.")
+
+    if result["is_tomato"] is False:  # rejected images are not graded or saved to history
+        log.info("rejected filename=%s ood_score=%.3f", file.filename, result["ood_score"])
+        raise HTTPException(status_code=422, detail=f"{file.filename}: this does not look like a tomato. "
+                                                    "Please upload a clear photo of one tomato.")
+    thumb = make_thumbnail(data)
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
 
     needs_review = result["confidence"] < REVIEW_THRESHOLD
@@ -116,6 +125,7 @@ def health():
         "status": "ok" if grader else "model_not_loaded",
         "model": grader.arch if grader else None,
         "classes": grader.classes if grader else None,
+        "tomato_check": grader.tomato_check_enabled if grader else None,
         "error": state["load_error"],
     }
 
@@ -125,6 +135,8 @@ def model_info():
     g = _grader()
     return {"architecture": g.arch, "classes": g.classes, "num_parameters": g.num_parameters,
             "val_accuracy": g.val_accuracy, "review_threshold": REVIEW_THRESHOLD,
+            "tomato_check": g.tomato_check_enabled,
+            "not_tomato_threshold": NOT_TOMATO_THRESHOLD if NOT_TOMATO_THRESHOLD is not None else g.ood_threshold,
             "input_size": 224, "max_batch": MAX_BATCH}
 
 
