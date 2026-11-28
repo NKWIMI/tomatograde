@@ -15,6 +15,8 @@ COPY --chown=user model ./model
 RUN mkdir -p storage && chown user storage
 
 USER user
-ENV PYTHONUNBUFFERED=1 MODEL_PATH=model/tomato_grader.pt DB_PATH=storage/history.db REVIEW_THRESHOLD=0.6
+# Download the ImageNet weights of the "is this a tomato?" gate once, at build time.
+RUN python -c "from torchvision import models; models.mobilenet_v3_large(weights=models.MobileNet_V3_Large_Weights.IMAGENET1K_V2)"
+ENV PYTHONUNBUFFERED=1 MODEL_PATH=model/tomato_grader.pt DB_PATH=storage/history.db REVIEW_THRESHOLD=0.85
 EXPOSE 7860
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]

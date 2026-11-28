@@ -31,19 +31,49 @@ def build_model(arch: str, num_classes: int) -> torch.nn.Module:
     return model
 
 
+# ImageNet classes for fruit and vegetables. ImageNet has no "tomato" class, but a general
+# classifier puts most of its probability on these (bell pepper, rose hip, pomegranate...)
+# for tomato photos, and almost none for screenshots, logos or documents.
+PRODUCE_CLASSES = list(range(937, 958)) + [987, 988, 989, 990, 998]
+
+
+class TomatoGate:
+    """Answers "is this a tomato at all?" with a general ImageNet classifier.
+
+    The grader cannot answer this itself: it only knows fresh / rotten, and its training
+    photos all come from one setup, so it cannot tell "unusual tomato photo" from
+    "not a tomato". The ImageNet model has seen a million varied photos.
+    """
+
+    def __init__(self, threshold: float = 0.05, model: torch.nn.Module | None = None):
+        if model is None:  # downloads ~22 MB of weights on first use, then cached by torchvision
+            model = models.mobilenet_v3_large(weights=models.MobileNet_V3_Large_Weights.IMAGENET1K_V2)
+        self.model = model.eval()
+        self.threshold = threshold
+
+    def produce_probability(self, tensor: torch.Tensor) -> float:
+        with torch.inference_mode():
+            return float(self.model(tensor).softmax(dim=1)[0, PRODUCE_CLASSES].sum())
+
+
 def _target_layer(model: torch.nn.Module, arch: str) -> torch.nn.Module:
     """Last convolutional block: where Grad-CAM looks."""
     return model.features[-1] if arch == "mobilenet_v3_small" else model.layer4
 
 
-def tomato_score(features: torch.Tensor, centroids: torch.Tensor) -> torch.Tensor:
-    """How far an image is from the training tomatoes: 1 - best cosine similarity to a class centroid.
+def tomato_score(features: torch.Tensor, means: torch.Tensor, precision: torch.Tensor) -> torch.Tensor:
+    """How unusual an image is compared with the training tomatoes (Mahalanobis distance).
 
-    `features` is (N, D) pooled backbone features, `centroids` is (C, D) L2-normalised.
-    0 means "looks exactly like an average training photo"; higher means more unusual.
+    `features` is (N, D) pooled backbone features, `means` is (C, D) one mean per class,
+    `precision` is the (D, D) inverse of the shared covariance of the training features.
+    Returns the squared distance to the closest class: small for normal tomato photos,
+    large for screenshots, logos and other images unlike the training data.
     """
-    feats = torch.nn.functional.normalize(features, dim=1)
-    return 1.0 - (feats @ centroids.T).max(dim=1).values
+    dists = []
+    for m in means:
+        d = features - m
+        dists.append(((d @ precision) * d).sum(dim=1))
+    return torch.stack(dists).min(dim=0).values
 
 
 def _to_data_url(img: Image.Image, fmt: str = "PNG", quality: int = 85) -> str:
@@ -69,7 +99,8 @@ def make_thumbnail(image_bytes: bytes, size: int = 160) -> str:
 
 
 class TomatoGrader:
-    def __init__(self, checkpoint_path: str | Path):
+    def __init__(self, checkpoint_path: str | Path, gate: TomatoGate | None = None):
+        self.gate = gate
         checkpoint_path = Path(checkpoint_path)
         if not checkpoint_path.exists():
             raise FileNotFoundError(
@@ -84,14 +115,21 @@ class TomatoGrader:
         self.model.load_state_dict(ckpt["state_dict"])
         self.model.eval()
         self.num_parameters = sum(p.numel() for p in self.model.parameters())
-        # Optional "is this a tomato?" check, added by app/ood_calibration.py.
+        # Optional "is this photo unusual?" check, added by app/ood_calibration.py.
+        # Older calibrations (cosine centroids) are ignored: recalibrate to turn the check on.
         ood = ckpt.get("ood")
-        self.centroids: torch.Tensor | None = ood["centroids"].float() if ood else None
+        ood = ood if ood and "precision" in ood else None
+        self.ood_means: torch.Tensor | None = ood["means"].float() if ood else None
+        self.ood_precision: torch.Tensor | None = ood["precision"].float() if ood else None
         self.ood_threshold: float | None = float(ood["threshold"]) if ood else None
 
     @property
     def tomato_check_enabled(self) -> bool:
-        return self.centroids is not None
+        return self.gate is not None
+
+    @property
+    def unusual_check_enabled(self) -> bool:
+        return self.ood_means is not None
 
     def logits_and_features(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """One forward pass returning the class logits and the pooled backbone features."""
@@ -103,12 +141,18 @@ class TomatoGrader:
             handle.remove()
         return logits, store["f"].flatten(1)
 
-    def _tomato_check(self, features: torch.Tensor, threshold: float | None) -> dict:
-        if self.centroids is None:
-            return {"is_tomato": None, "ood_score": None}
-        score = float(tomato_score(features.detach(), self.centroids)[0])
+    def _tomato_check(self, tensor: torch.Tensor) -> dict:
+        if self.gate is None:
+            return {"is_tomato": None, "produce_prob": None}
+        p = self.gate.produce_probability(tensor)
+        return {"is_tomato": p >= self.gate.threshold, "produce_prob": round(p, 4)}
+
+    def _unusual_check(self, features: torch.Tensor, threshold: float | None) -> dict:
+        if self.ood_means is None:
+            return {"unusual": None, "ood_score": None}
+        score = float(tomato_score(features.detach(), self.ood_means, self.ood_precision)[0])
         limit = self.ood_threshold if threshold is None else threshold
-        return {"is_tomato": score <= limit, "ood_score": round(score, 4)}
+        return {"unusual": score > limit, "ood_score": round(score, 2)}
 
     def _rank(self, logits: torch.Tensor, top_k: int) -> dict:
         probs = torch.softmax(logits, dim=1)[0]
@@ -121,15 +165,19 @@ class TomatoGrader:
                 ood_threshold: float | None = None) -> dict:
         """Grade one image.
 
-        The result also has `is_tomato` (True/False, or None when the checkpoint has no
-        calibration) and `ood_score`. When `is_tomato` is False, no heatmap is computed.
+        The result also has:
+          - `is_tomato`: False when the ImageNet gate says this is not a tomato at all
+            (None without a gate). Then no heatmap is computed and the grade is meaningless.
+          - `unusual`: True when the photo looks unlike the training photos, so the grade
+            deserves a human check (None when the checkpoint has no calibration).
         """
         image = RESIZE_CROP(Image.open(io.BytesIO(image_bytes)).convert("RGB"))
         tensor = TO_TENSOR(image).unsqueeze(0)
 
         with torch.inference_mode():
             logits, features = self.logits_and_features(tensor)
-        result = {**self._rank(logits, top_k), **self._tomato_check(features, ood_threshold)}
+        result = {**self._rank(logits, top_k), **self._tomato_check(tensor),
+                  **self._unusual_check(features, ood_threshold)}
         if not explain or result["is_tomato"] is False:
             return result
 

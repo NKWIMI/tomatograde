@@ -23,6 +23,7 @@ def client(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("run")
     import app.main as main
     main.MODEL_PATH = str(make_checkpoint(tmp / "test.pt"))
+    main.TOMATO_GATE = False  # the ImageNet gate is tested in test_tomato_check.py
     main.DB_PATH = str(tmp / "history.db")
     with TestClient(main.app) as c:
         yield c

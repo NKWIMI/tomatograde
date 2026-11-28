@@ -15,32 +15,43 @@ from fastapi.staticfiles import StaticFiles
 from PIL import UnidentifiedImageError
 
 from app.db import HistoryStore
-from app.model import TomatoGrader, make_thumbnail
+from app.model import TomatoGate, TomatoGrader, make_thumbnail
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("tomato-grader")
 
 MODEL_PATH = os.getenv("MODEL_PATH", "model/tomato_grader.pt")
 DB_PATH = os.getenv("DB_PATH", "storage/history.db")
-REVIEW_THRESHOLD = float(os.getenv("REVIEW_THRESHOLD", "0.6"))
-# Optional override of the "is this a tomato?" threshold stored in the checkpoint.
-_ood_env = os.getenv("NOT_TOMATO_THRESHOLD")
-NOT_TOMATO_THRESHOLD = float(_ood_env) if _ood_env else None
+REVIEW_THRESHOLD = float(os.getenv("REVIEW_THRESHOLD", "0.85"))
+# "Is this a tomato?" gate (general ImageNet model). Set TOMATO_GATE=0 to turn it off.
+TOMATO_GATE = os.getenv("TOMATO_GATE", "1") != "0"
+TOMATO_GATE_THRESHOLD = float(os.getenv("TOMATO_GATE_THRESHOLD", "0.05"))
+# Optional override of the "unusual photo" threshold stored in the checkpoint.
+_unusual_env = os.getenv("UNUSUAL_THRESHOLD")
+UNUSUAL_THRESHOLD = float(_unusual_env) if _unusual_env else None
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per image
 MAX_BATCH = 20
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 STATIC_DIR = Path(__file__).parent / "static"
 
-state: dict = {"grader": None, "load_error": None, "history": None}
+state: dict = {"grader": None, "load_error": None, "gate_error": None, "history": None}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state["history"] = HistoryStore(DB_PATH)
+    gate = None
+    if TOMATO_GATE:
+        try:
+            gate = TomatoGate(threshold=TOMATO_GATE_THRESHOLD)
+        except Exception as exc:  # e.g. no internet to download the weights: grade without the gate
+            state["gate_error"] = str(exc)
+            log.error("Tomato gate failed to load, non-tomato images will not be rejected: %s", exc)
     try:
-        state["grader"] = TomatoGrader(MODEL_PATH)
-        log.info("Model loaded: %s, classes=%s, tomato check=%s", state["grader"].arch,
-                 state["grader"].classes, "on" if state["grader"].tomato_check_enabled else "off (not calibrated)")
+        g = state["grader"] = TomatoGrader(MODEL_PATH, gate=gate)
+        log.info("Model loaded: %s, classes=%s, tomato gate=%s, unusual-photo check=%s", g.arch, g.classes,
+                 "on" if g.tomato_check_enabled else "off",
+                 "on" if g.unusual_check_enabled else "off (not calibrated)")
     except Exception as exc:  # keep the server up so /health can report the problem
         state["grader"], state["load_error"] = None, str(exc)
         log.error("Model failed to load: %s", exc)
@@ -98,24 +109,29 @@ async def _grade_upload(file: UploadFile, explain: bool) -> dict:
 
     start = time.perf_counter()
     try:
-        result = grader.predict(data, explain=explain, ood_threshold=NOT_TOMATO_THRESHOLD)
+        result = grader.predict(data, explain=explain, ood_threshold=UNUSUAL_THRESHOLD)
     except UnidentifiedImageError:
         raise HTTPException(status_code=400, detail=f"{file.filename}: not a valid image.")
 
     if result["is_tomato"] is False:  # rejected images are not graded or saved to history
-        log.info("rejected filename=%s ood_score=%.3f", file.filename, result["ood_score"])
+        log.info("rejected filename=%s produce_prob=%.3f", file.filename, result["produce_prob"])
         raise HTTPException(status_code=422, detail=f"{file.filename}: this does not look like a tomato. "
                                                     "Please upload a clear photo of one tomato.")
     thumb = make_thumbnail(data)
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
 
-    needs_review = result["confidence"] < REVIEW_THRESHOLD
+    review_reasons = []
+    if result["confidence"] < REVIEW_THRESHOLD:
+        review_reasons.append("low_confidence")
+    if result["unusual"]:
+        review_reasons.append("unusual_photo")
+    needs_review = bool(review_reasons)
     record_id = state["history"].add(filename=file.filename, result=result, latency_ms=latency_ms,
                                      needs_review=needs_review, thumbnail=thumb)
     log.info("id=%s prediction=%s confidence=%.3f review=%s latency_ms=%s",
-             record_id, result["prediction"], result["confidence"], needs_review, latency_ms)
+             record_id, result["prediction"], result["confidence"], review_reasons or False, latency_ms)
     return {"id": record_id, "filename": file.filename, **result,
-            "needs_review": needs_review, "latency_ms": latency_ms}
+            "needs_review": needs_review, "review_reasons": review_reasons, "latency_ms": latency_ms}
 
 
 @app.get("/health", tags=["system"])
@@ -126,7 +142,9 @@ def health():
         "model": grader.arch if grader else None,
         "classes": grader.classes if grader else None,
         "tomato_check": grader.tomato_check_enabled if grader else None,
+        "unusual_check": grader.unusual_check_enabled if grader else None,
         "error": state["load_error"],
+        "tomato_check_error": state["gate_error"],
     }
 
 
@@ -136,7 +154,9 @@ def model_info():
     return {"architecture": g.arch, "classes": g.classes, "num_parameters": g.num_parameters,
             "val_accuracy": g.val_accuracy, "review_threshold": REVIEW_THRESHOLD,
             "tomato_check": g.tomato_check_enabled,
-            "not_tomato_threshold": NOT_TOMATO_THRESHOLD if NOT_TOMATO_THRESHOLD is not None else g.ood_threshold,
+            "tomato_gate_threshold": g.gate.threshold if g.gate else None,
+            "unusual_check": g.unusual_check_enabled,
+            "unusual_threshold": UNUSUAL_THRESHOLD if UNUSUAL_THRESHOLD is not None else g.ood_threshold,
             "input_size": 224, "max_batch": MAX_BATCH}
 
 

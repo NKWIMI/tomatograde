@@ -126,7 +126,9 @@ function renderResult(d) {
       <span class="muted">#${d.id}</span>
     </div>
     <h3>All grades</h3>${bars}
-    ${d.needs_review ? `<p class="small muted" style="margin:12px 0 0">The model is not confident enough; a person should check this tomato.</p>` : ""}
+    ${d.needs_review ? `<p class="small muted" style="margin:12px 0 0">${(d.review_reasons || []).includes("unusual_photo")
+        ? "This photo looks different from the photos the model was trained on, so the grade may be wrong; a person should check this tomato."
+        : "The model is not confident enough; a person should check this tomato."}</p>` : ""}
     ${images}`;
 }
 

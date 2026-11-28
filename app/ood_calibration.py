@@ -4,9 +4,11 @@ The grader only knows its trained classes (e.g. fresh / rotten), so on its own i
 must give one of them for ANY image, even a screenshot. This script teaches the app
 what a normal tomato photo looks like to the network:
 
-  1. Run the training photos through the model and keep one average feature vector
-     (centroid) per class.
-  2. Score every validation photo: 1 - best cosine similarity to a centroid.
+  1. Run the training photos through the model; keep the mean feature vector of each
+     class and the covariance of the features (how much tomatoes vary, per direction).
+  2. Score every validation photo with the Mahalanobis distance to the closest class
+     mean (Lee et al., 2018). Unlike a simple distance, it notices images that differ
+     in directions where real tomatoes hardly vary, such as logos and screenshots.
   3. Set the threshold so that `--keep` percent of the real tomato photos pass
      (default 99%). Images scoring above it are rejected as "not a tomato".
 
@@ -45,17 +47,26 @@ def extract_features(grader: TomatoGrader, files: list[Path], batch_size: int = 
     return torch.cat(chunks) if chunks else torch.empty(0)
 
 
-def class_centroids(grader: TomatoGrader, train_dir: str | Path) -> torch.Tensor:
-    """One L2-normalised mean feature vector per model class, shape (C, D)."""
+def fit_feature_stats(grader: TomatoGrader, train_dir: str | Path,
+                      shrinkage: float = 0.01) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-class feature means (C, D) and the inverse shared covariance (D, D).
+
+    A little shrinkage towards a diagonal matrix keeps the inverse stable when some
+    feature directions barely vary in the training photos.
+    """
     train_dir = Path(train_dir)
-    rows = []
+    means, centred = [], []
     for cls in grader.classes:
         files = _images(train_dir / cls)
         if not files:
             raise ValueError(f"No images found in {train_dir / cls} (one sub-folder per class: {grader.classes}).")
-        feats = torch.nn.functional.normalize(extract_features(grader, files), dim=1)
-        rows.append(torch.nn.functional.normalize(feats.mean(dim=0), dim=0))
-    return torch.stack(rows)
+        feats = extract_features(grader, files).double()
+        means.append(feats.mean(dim=0))
+        centred.append(feats - means[-1])
+    x = torch.cat(centred)
+    cov = x.T @ x / len(x)
+    cov = (1 - shrinkage) * cov + shrinkage * cov.diagonal().mean() * torch.eye(len(cov), dtype=cov.dtype)
+    return torch.stack(means).float(), torch.linalg.inv(cov).float()
 
 
 def choose_threshold(scores: torch.Tensor, keep_pct: float) -> float:
@@ -67,20 +78,21 @@ def choose_threshold(scores: torch.Tensor, keep_pct: float) -> float:
 
 def calibrate(model_path: str | Path, train_dir: str | Path, val_dir: str | Path,
               keep_pct: float = 99.0, negatives_dir: str | Path | None = None) -> dict:
-    """Compute centroids + threshold, save them in the checkpoint, return a summary."""
+    """Compute feature statistics + threshold, save them in the checkpoint, return a summary."""
     grader = TomatoGrader(model_path)
-    centroids = class_centroids(grader, train_dir)
-    val_scores = tomato_score(extract_features(grader, _images(Path(val_dir))), centroids)
+    means, precision = fit_feature_stats(grader, train_dir)
+    val_scores = tomato_score(extract_features(grader, _images(Path(val_dir))), means, precision)
     threshold = choose_threshold(val_scores, keep_pct)
 
-    summary = {"threshold": round(threshold, 4), "val_images": val_scores.numel(),
+    summary = {"threshold": round(threshold, 2), "val_images": val_scores.numel(),
                "val_rejected": int((val_scores > threshold).sum())}
     if negatives_dir:
-        neg_scores = tomato_score(extract_features(grader, _images(Path(negatives_dir))), centroids)
+        neg_scores = tomato_score(extract_features(grader, _images(Path(negatives_dir))), means, precision)
         summary.update(negative_images=neg_scores.numel(), negatives_rejected=int((neg_scores > threshold).sum()))
 
     ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
-    ckpt["ood"] = {"centroids": centroids.cpu(), "threshold": threshold, "keep_pct": keep_pct}
+    ckpt["ood"] = {"method": "mahalanobis", "means": means, "precision": precision,
+                   "threshold": threshold, "keep_pct": keep_pct}
     torch.save(ckpt, model_path)
     return summary
 

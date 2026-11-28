@@ -27,9 +27,9 @@ Based on my research paper *"A Cost-Aware Comparative Study of Deep Learning Mod
 | **About** | Live model card (architecture, parameters, classes, validation accuracy) and how the system works |
 | **API docs** | Interactive Swagger documentation at `/docs` |
 
-**Not-a-tomato check:** images that don't look like the training tomatoes (screenshots, other objects) are rejected with a clear message instead of being graded, and are not saved to the history. See [Rejecting images that are not tomatoes](#rejecting-images-that-are-not-tomatoes).
+**Not-a-tomato check:** images that aren't tomatoes (screenshots, logos, documents) are rejected with a clear message instead of being graded, and are not saved to the history. Tomato photos that look unlike the training photos are graded but flagged *Needs review*. See [Rejecting images that are not tomatoes](#rejecting-images-that-are-not-tomatoes).
 
-**Human-in-the-loop:** predictions below a confidence threshold (default 60%, set with `REVIEW_THRESHOLD`) are flagged *Needs review* instead of being trusted blindly.
+**Human-in-the-loop:** predictions below a confidence threshold (default 85%, chosen with the [threshold report](#choosing-the-review-threshold-from-data), set with `REVIEW_THRESHOLD`) are flagged *Needs review* instead of being trusted blindly.
 
 ## Architecture
 ```
@@ -65,7 +65,7 @@ curl -F "file=@tomato.jpg" -F "explain=true" http://localhost:7860/api/predict
 ## Run locally
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest                      # 27 automated tests
+python -m pytest                      # 29 automated tests
 uvicorn app.main:app --port 7860      # open http://localhost:7860
 ```
 
@@ -79,7 +79,7 @@ Then, ideally in Google Colab with a free GPU:
 ```bash
 python train.py --data data --epochs 10 --arch mobilenet_v3_small   # or resnet18
 ```
-This saves `model/tomato_grader.pt` with the class names and validation accuracy, which the app shows on the About page. It also calibrates the not-a-tomato check and stores it in the same file.
+This saves `model/tomato_grader.pt` with the class names and validation accuracy, which the app shows on the About page. It also calibrates the unusual-photo check and stores it in the same file.
 
 ## Run with Docker
 ```bash
@@ -92,8 +92,10 @@ docker run -p 7860:7860 tomatograde
 |---|---|---|
 | `MODEL_PATH` | `model/tomato_grader.pt` | Trained checkpoint |
 | `DB_PATH` | `storage/history.db` | SQLite history file |
-| `REVIEW_THRESHOLD` | `0.6` | Below this confidence, a prediction is flagged for review |
-| `NOT_TOMATO_THRESHOLD` | from the checkpoint | Override the not-a-tomato threshold (higher = rejects fewer images) |
+| `REVIEW_THRESHOLD` | `0.85` | Below this confidence, a prediction is flagged for review |
+| `TOMATO_GATE` | `1` | `0` turns off the not-a-tomato gate |
+| `TOMATO_GATE_THRESHOLD` | `0.05` | Minimum ImageNet fruit-and-vegetable probability to accept an image (lower = rejects fewer images) |
+| `UNUSUAL_THRESHOLD` | from the checkpoint | Override the unusual-photo threshold (higher = flags fewer photos for review) |
 
 Note: on free Hugging Face Spaces the disk is temporary, so history resets when the Space restarts.
 
@@ -103,7 +105,7 @@ Note: on free Hugging Face Spaces the disk is temporary, so history resets when 
 - Input validation: file type, 5 MB limit, corrupt images, batch size
 - Structured logging of every prediction (grade, confidence, review flag, latency)
 - Accessible charts: colorblind-checked grade colors, direct labels, hover tooltips and a table view; light and dark mode
-- 27 automated tests covering every endpoint and both architectures, using a temporary model and database
+- 29 automated tests covering every endpoint and both architectures, using a temporary model and database
 
 ## Results
 The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the [Tomato Quality Classification](https://huggingface.co/datasets/Project-AgML/tomato_quality_classification) dataset (Khatun et al., 2023, CC-BY-4.0): **1,986 real tomato photos**, split 80/20 (stratified, seed 42) into **1,588 for training** and **398 for validation**. The validation photos were never used for training.
@@ -113,7 +115,7 @@ The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the
 | Model | MobileNetV3-Small, pretrained on ImageNet, fine-tuned (transfer learning) |
 | Classes | `fresh`, `rotten` |
 | **Validation accuracy** | **97.5%** (388 of 398 photos graded correctly) |
-| Uncertain predictions | Below 60% confidence → flagged *Needs review* for a human |
+| Uncertain predictions | Below 85% confidence → flagged *Needs review* for a human |
 
 The accuracy is stored inside the model file and shown live on the app's **About** page. All tests run automatically on every push with GitHub Actions.
 
@@ -126,6 +128,8 @@ While recording the demo video, I tested the app on photos that look different f
 | A screenshot of a mobile app (not a tomato) | Rejected | **Fresh, 76.4%** | The model only knows two classes, so it must answer *fresh* or *rotten* for any image |
 
 Both results were above the 60% review threshold, so the *Needs review* flag did not catch them. The 97.5% accuracy above is measured on photos similar to the training set; it does not cover these cases.
+
+**Status:** both are now handled. Screenshots are rejected by the [tomato gate](#rejecting-images-that-are-not-tomatoes). The white-mould photo is still graded *Fresh, 76.5%*, but it is now flagged *Needs review*: the review threshold was raised from 60% to 85% based on the threshold report. On the validation photos, that sends 1.5% of photos to a human instead of 1%, and leaves 1 wrong grade unflagged instead of 3. A wrong grade above 85% confidence would still not be caught.
 
 **Planned improvements**
 - Add more varied training photos: different moulds, backgrounds and lighting
@@ -142,21 +146,37 @@ python -m app.threshold_report --data data/val --csv threshold_report.csv
 
 For each threshold from 0.50 to 0.95, it prints how many photos would be flagged *Needs review*, how many wrong predictions would still pass, and the accuracy of the photos accepted automatically. Then set the chosen value with `REVIEW_THRESHOLD`.
 
+Result on the 397 validation photos, which set the default to 0.85:
+
+| Threshold | Flagged for review | Wrong grades not flagged |
+|---|---|---|
+| 0.60 (old default) | 4 (1.0%) | 3 |
+| **0.85 (default)** | **6 (1.5%)** | **1** |
+| 0.95 | 12 (3.0%) | 0 |
+
 ## Rejecting images that are not tomatoes
-The grader only knows `fresh` and `rotten`, so on its own it must choose one of them for any image. That's how the screenshot got *Fresh, 76.4%*. A check now runs before grading:
+The grader only knows `fresh` and `rotten`, so on its own it must choose one of them for any image. That's how a screenshot got *Fresh, 76.4%*. Two checks now run alongside grading:
 
-1. When it's calibrated, the app stores the average backbone feature vector of the training photos for each class (one centroid per class) in the checkpoint.
-2. Each uploaded image gets a score: `1 - best cosine similarity to a centroid`.
-3. If the score is above a threshold, `/api/predict` returns **422** *"this does not look like a tomato"*. The image is not graded and not saved to the history. In a batch it's reported in `errors`.
+| Check | Question | Model | When it fires |
+|---|---|---|---|
+| **Tomato gate** | Is this a tomato at all? | General ImageNet MobileNetV3-Large (22 MB) | Rejects the upload: HTTP **422** *"this does not look like a tomato"*. Not graded, not saved, listed in `errors` for a batch |
+| **Unusual photo** | Does it look like the training photos? | The grader's own features | Still graded, but flagged *Needs review* (`review_reasons: ["unusual_photo"]`) |
 
-The threshold is chosen so that 99% of the real validation tomato photos pass. `train.py` does this automatically. For a model you already have, such as the shipped `model/tomato_grader.pt`, run:
+**Tomato gate.** ImageNet has no tomato class, but for a tomato photo a general classifier puts most of its probability on fruit and vegetables (bell pepper, rose hip, pomegranate…), and almost none for screenshots, logos or documents. The gate accepts an image when that probability is at least 0.05. Tested on:
+
+| | Accepted |
+|---|---|
+| Real validation tomatoes | 396 of 397 |
+| Tomato photos from the internet (studio shots, mould, other backgrounds) | 9 of 9 |
+| Non-tomato images (phone screenshots, text pages, charts, noise, plain colours, a logo) | 0 of 20 |
+
+On those images, tomatoes scored at least 0.10 (bottom 1%) and non-tomatoes at most 0.02. Other fruit and vegetables will pass the gate. Docker downloads the gate weights at build time; locally they are downloaded once on first start.
+
+**Unusual photo.** For each class, `app/ood_calibration.py` stores the mean of the grader's backbone features and how much they vary (the covariance). Each image gets the **Mahalanobis distance** to the closest class mean ([Lee et al., 2018](https://arxiv.org/abs/1807.03888)). The threshold lets 99% of the real validation tomatoes through. `train.py` runs this automatically; for an existing model:
 
 ```bash
 python -m app.ood_calibration --train data/train --val data/val
-# optional: measure how many non-tomato images are rejected, and keep 98% of tomatoes
 python -m app.ood_calibration --train data/train --val data/val --negatives data/not_tomato --keep 98
 ```
 
-The shipped model is calibrated with `--keep 98`. That rejects 8 of the 397 real validation tomatoes and all 18 test non-tomato images (synthetic phone screenshots, text pages, charts, noise and plain colours). A 99% setting still let charts and noise through.
-
-Until a checkpoint is calibrated, the check is off and `/health` reports `"tomato_check": false`. This check catches images that look clearly different from the training data. It doesn't replace adding a `not_tomato` class, or more varied tomato photos, the next time the model is retrained.
+**Why two checks.** All ~2,000 training photos come from one setup. A studio photo of a tomato on white looks as foreign to the grader as a screenshot: the unusual-photo scores of real internet tomatoes and of non-tomato images overlapped. Rejecting on that score blocked 5 of 9 real tomatoes. So it only asks for a human check, and the general ImageNet model decides what is a tomato. 5 of the 9 internet photos are now flagged *Needs review*, including the white-mould photo from the known limitations. A similar mould photo (`tomato3`) is still graded *Fresh, 76.5%*. It's flagged only because of the 85% review threshold. More varied training photos remain the real fix.
