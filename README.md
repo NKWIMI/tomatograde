@@ -180,3 +180,6 @@ python -m app.ood_calibration --train data/train --val data/val --negatives data
 ```
 
 **Why two checks.** All ~2,000 training photos come from one setup. A studio photo of a tomato on white looks as foreign to the grader as a screenshot: the unusual-photo scores of real internet tomatoes and of non-tomato images overlapped. Rejecting on that score blocked 5 of 9 real tomatoes. So it only asks for a human check, and the general ImageNet model decides what is a tomato. 5 of the 9 internet photos are now flagged *Needs review*, including the white-mould photo from the known limitations. A similar mould photo (`tomato3`) is still graded *Fresh, 76.5%*. It's flagged only because of the 85% review threshold. More varied training photos remain the real fix.
+
+## Contributing
+Contributions are welcome, especially photos that the model grades wrongly. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report issues, set up the project and open a pull request.
