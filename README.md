@@ -183,3 +183,6 @@ python -m app.ood_calibration --train data/train --val data/val --negatives data
 
 ## Contributing
 Contributions are welcome, especially photos that the model grades wrongly. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report issues, set up the project and open a pull request.
+
+## License
+The code is released under the [MIT License](LICENSE). The model in `model/tomato_grader.pt` was trained on the [Tomato Quality Classification](https://huggingface.co/datasets/Project-AgML/tomato_quality_classification) dataset (Khatun et al., 2023), which is licensed under CC-BY-4.0. Credit the dataset if you reuse the model.

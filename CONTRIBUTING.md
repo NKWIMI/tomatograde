@@ -71,6 +71,10 @@ If your change affects predictions, say so in the pull request with numbers meas
 - For the unusual-photo check: run `python -m app.ood_calibration --train data/train --val data/val --negatives <folder>` and paste the output.
 - For a new checkpoint: give the validation accuracy and the dataset you used, and confirm you may share the training data under its license.
 
+## License
+
+By contributing, you agree that your contributions are released under the project's [MIT License](LICENSE).
+
 ## Questions
 
 If something is unclear, open an issue. Questions are welcome too.
