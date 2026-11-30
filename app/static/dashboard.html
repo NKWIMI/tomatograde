@@ -33,6 +33,20 @@
       <details class="table-view"><summary>View as table</summary><div id="daily-table"></div></details>
     </div>
   </div>
+
+  <div class="page-head" style="margin:36px 0 16px">
+    <div>
+      <h2 style="margin:0">Model vs human reviewers</h2>
+      <p class="lead small">How often the model's grade matches what a person said, on the photos people reviewed. All time.</p>
+    </div>
+    <a class="btn" href="/review">Open review queue →</a>
+  </div>
+  <div class="grid-4" id="review-tiles"></div>
+  <div class="card" style="margin-top:20px">
+    <h2>Model grade vs person's answer</h2>
+    <div id="confusion"></div>
+    <p class="small muted" id="review-note" style="margin:12px 0 0"></p>
+  </div>
 </main>
 
 <script>
@@ -42,7 +56,7 @@ async function load() {
   const days = document.getElementById("days").value;
   const [m, s] = await Promise.all([TG.model(), fetch(`/api/stats?days=${days}`).then(r => r.json())]);
   classes = m ? m.classes : [];
-  renderTiles(s); renderDist(s); renderDaily(s);
+  renderTiles(s); renderDist(s); renderDaily(s); renderReview(s.review);
 }
 
 function renderTiles(s) {
@@ -110,6 +124,37 @@ function renderDaily(s) {
 
   document.getElementById("daily-table").innerHTML = `<table><thead><tr><th>Date</th><th class="right">Inspections</th></tr></thead>
     <tbody>${data.map(d => `<tr><td>${fmt(d.date)}</td><td class="right num">${d.count}</td></tr>`).join("")}</tbody></table>`;
+}
+
+// Agreement with people. Confident and flagged grades are kept apart: people mostly
+// review the flagged (hard) photos, so one overall number would undersell the confident ones.
+function renderReview(r) {
+  const agree = (g) => g.agreement == null ? "–" : TG.pct(g.agreement, 0);
+  const sub = (g) => g.reviewed ? `${g.reviewed} reviewed` : "none reviewed yet";
+  const tiles = [
+    ["Waiting for review", r.pending.toLocaleString(), r.pending ? "flagged, no answer yet" : "queue is empty"],
+    ["Reviewed by a person", r.reviewed.toLocaleString(), r.reviewed ? `model agreed on ${agree(r)}` : "no reviews yet"],
+    ["Agreement · confident grades", agree(r.confident), sub(r.confident)],
+    ["Agreement · flagged grades", agree(r.flagged), sub(r.flagged)],
+  ];
+  document.getElementById("review-tiles").innerHTML = tiles.map(([l, v, s]) =>
+    `<div class="card"><div class="stat-label">${l}</div><div class="stat-value num">${v}</div><div class="stat-sub">${s}</div></div>`).join("");
+
+  const el = document.getElementById("confusion");
+  if (!r.reviewed) { el.innerHTML = `<div class="empty">No reviews yet. <a href="/review">Review flagged photos</a> to measure the model.</div>`; return; }
+  const humans = [...classes, "not_tomato"].filter(h => classes.includes(h) || r.confusion.some(c => c.human === h));
+  const count = (m, h) => (r.confusion.find(c => c.model === m && c.human === h) || {}).count || 0;
+  const name = h => h === "not_tomato" ? "Not a tomato" : h;
+  el.innerHTML = `<div class="table-wrap"><table class="confusion">
+    <thead><tr><th>Model said ↓ · person said →</th>${humans.map(h => `<th class="right">${TG.esc(name(h))}</th>`).join("")}</tr></thead>
+    <tbody>${classes.map(m => `<tr><td>${TG.gradeHTML(m, classes)}</td>${humans.map(h => {
+      const n = count(m, h);
+      return `<td class="right num ${n ? (m === h ? "hit" : "miss") : ""}">${n}</td>`;
+    }).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const wrong = r.confusion.filter(c => c.model !== c.human).reduce((a, c) => a + c.count, 0);
+  document.getElementById("review-note").textContent =
+    `${wrong} of ${r.reviewed} reviewed grades were corrected. Green = person confirmed the model, red = person corrected it. ` +
+    `Reviewed photos are mostly the ones the model flagged, so this is not the accuracy on all photos.`;
 }
 
 document.getElementById("days").addEventListener("change", load);

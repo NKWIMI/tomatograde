@@ -25,6 +25,7 @@ def client(tmp_path_factory):
     main.MODEL_PATH = str(make_checkpoint(tmp / "test.pt"))
     main.TOMATO_GATE = False  # the ImageNet gate is tested in test_tomato_check.py
     main.DB_PATH = str(tmp / "history.db")
+    main.IMAGE_DIR = str(tmp / "images")
     with TestClient(main.app) as c:
         yield c
 
@@ -44,7 +45,7 @@ def test_health(client):
     assert r.status_code == 200 and r.json()["status"] == "ok"
 
 
-@pytest.mark.parametrize("path", ["/", "/history", "/dashboard", "/about"])
+@pytest.mark.parametrize("path", ["/", "/history", "/review", "/dashboard", "/about"])
 def test_pages_load(client, path):
     r = client.get(path)
     assert r.status_code == 200 and "TomatoGrade" in r.text

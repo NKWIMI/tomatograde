@@ -117,6 +117,7 @@ def api(calibrated, tmp_path, monkeypatch):
     import app.main as main
     monkeypatch.setattr(main, "MODEL_PATH", str(calibrated[0]))
     monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "history.db"))
+    monkeypatch.setattr(main, "IMAGE_DIR", str(tmp_path / "images"))
     monkeypatch.setattr(main, "TOMATO_GATE", True)
     monkeypatch.setattr(main, "TomatoGate", lambda threshold: fake_gate(threshold))
     with TestClient(main.app) as c:

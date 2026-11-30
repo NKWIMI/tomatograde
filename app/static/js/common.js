@@ -1,6 +1,6 @@
 // TomatoGrade: shared helpers for every page.
 const TG = (() => {
-  const PAGES = [["/", "Grader"], ["/history", "History"], ["/dashboard", "Dashboard"], ["/about", "About"]];
+  const PAGES = [["/", "Grader"], ["/history", "History"], ["/review", "Review"], ["/dashboard", "Dashboard"], ["/about", "About"]];
   let modelPromise = null;
 
   function renderNav() {
@@ -44,6 +44,13 @@ const TG = (() => {
   function statusHTML(needsReview) {
     return needsReview ? `<span class="status warning">Needs review</span>` : `<span class="status good">Confident</span>`;
   }
+  // What the person said, compared with the model: confirmed, or corrected to another label.
+  function humanHTML(r, classes) {
+    if (!r.human_label) return `<span class="muted">–</span>`;
+    if (r.human_label === r.label) return `<span class="status good">Confirmed</span>`;
+    const name = r.human_label === "not_tomato" ? "Not a tomato" : r.human_label;
+    return `<span class="corrected">✎ ${r.human_label === "not_tomato" ? esc(name) : gradeHTML(name, classes)}</span>`;
+  }
   function timeHTML(iso) {
     const d = new Date(iso);
     return `<span class="num" title="${esc(iso)}">${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>`;
@@ -58,5 +65,5 @@ const TG = (() => {
   }
 
   document.addEventListener("DOMContentLoaded", renderNav);
-  return { model, colorFor, esc, pct, gradeHTML, statusHTML, timeHTML, toast, errorText };
+  return { model, colorFor, esc, pct, gradeHTML, statusHTML, humanHTML, timeHTML, toast, errorText };
 })();

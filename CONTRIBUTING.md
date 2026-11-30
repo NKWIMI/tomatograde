@@ -14,6 +14,8 @@ Open an issue with:
 
 Please only share photos you have the right to share.
 
+If you run TomatoGrade yourself, the **Review** page's *Export reviewed photos* ZIP is the easiest way to share them: the photos are already sorted by their true grade, and `labels.csv` says what the model answered.
+
 ## Reporting a bug
 
 Open an issue that explains:
@@ -44,7 +46,7 @@ The first start downloads the ImageNet weights of the "is this a tomato?" gate (
 | `app/model.py` | Grader, Grad-CAM, tomato gate, unusual-photo score |
 | `app/ood_calibration.py` | Calibrates the unusual-photo check and stores it in the checkpoint |
 | `app/threshold_report.py` | Helps choose `REVIEW_THRESHOLD` from labelled photos |
-| `app/db.py` | SQLite history and dashboard statistics |
+| `app/db.py` | SQLite history, human reviews, saved photos and dashboard statistics |
 | `app/static/` | The web pages (plain HTML, CSS and JavaScript, no build step) |
 | `train.py` | Fine-tunes the model, in Google Colab with a GPU |
 | `tests/` | pytest tests, using a tiny untrained model and a temporary database |

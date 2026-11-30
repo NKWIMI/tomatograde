@@ -92,6 +92,21 @@ def _heat_colors(cam: np.ndarray) -> np.ndarray:
     return (np.stack([r, g, b, a], axis=-1) * 255).astype(np.uint8)
 
 
+def make_training_copy(image_bytes: bytes, short_side: int = 320) -> bytes:
+    """A JPEG copy kept for human review and retraining.
+
+    It's small enough to store thousands of them, and still larger than the 256-pixel
+    resize used for training.
+    """
+    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    scale = short_side / min(img.size)
+    if scale < 1:
+        img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
 def make_thumbnail(image_bytes: bytes, size: int = 160) -> str:
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     img.thumbnail((size, size))

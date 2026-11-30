@@ -22,14 +22,15 @@ Based on my research paper *"A Cost-Aware Comparative Study of Deep Learning Mod
 |---|---|
 | **Grader** | Upload one photo (or use the phone camera): grade, confidence, all class probabilities and a Grad-CAM heatmap showing where the model looked |
 | **Batch** | Grade up to 20 images at once, with a summary per grade; bad files are reported without stopping the batch |
-| **History** | Every inspection saved in SQLite with a thumbnail; filter by grade or "needs review", paginate, export to CSV |
-| **Dashboard** | Total inspected, average confidence, human-review rate, latency, grade distribution and inspections per day |
+| **History** | Every inspection saved in SQLite with a thumbnail; filter by grade or review status, see what the reviewer said, paginate, export to CSV |
+| **Review** | Queue of flagged photos: a person gives the true grade (or *Not a tomato*) with one click or key, can skip or undo, and exports the reviewed photos as a training dataset |
+| **Dashboard** | Total inspected, average confidence, human-review rate, latency, grade distribution, inspections per day, and how often the model agrees with human reviewers |
 | **About** | Live model card (architecture, parameters, classes, validation accuracy) and how the system works |
 | **API docs** | Interactive Swagger documentation at `/docs` |
 
 **Not-a-tomato check:** images that aren't tomatoes (screenshots, logos, documents) are rejected with a clear message instead of being graded, and are not saved to the history. Tomato photos that look unlike the training photos are graded but flagged *Needs review*. See [Rejecting images that are not tomatoes](#rejecting-images-that-are-not-tomatoes).
 
-**Human-in-the-loop:** predictions below a confidence threshold (default 85%, chosen with the [threshold report](#choosing-the-review-threshold-from-data), set with `REVIEW_THRESHOLD`) are flagged *Needs review* instead of being trusted blindly.
+**Human-in-the-loop:** predictions below a confidence threshold (default 85%, chosen with the [threshold report](#choosing-the-review-threshold-from-data), set with `REVIEW_THRESHOLD`) are flagged *Needs review* instead of being trusted blindly. A person then gives the true grade on the **Review** page. Those answers measure the model on real uploads and become new training data: see [Human review loop](#human-review-loop).
 
 ## Architecture
 ```
@@ -37,6 +38,7 @@ Browser (4 pages, vanilla JS) ──► FastAPI
                                     ├── /api/predict        CNN inference (+ Grad-CAM)
                                     ├── /api/predict/batch  up to 20 images
                                     ├── /api/history        filter · paginate · CSV export
+                                    ├── /api/history/{id}/review   human answer · ZIP export
                                     ├── /api/stats          dashboard aggregates
                                     └── /api/model, /health model card & status
                                  PyTorch model (loaded once) · SQLite history
@@ -51,8 +53,11 @@ Python · PyTorch · torchvision · FastAPI · SQLite · Grad-CAM · HTML/CSS/Ja
 |---|---|---|
 | POST | `/api/predict` | Grade one image (`file`); add `explain=true` for a Grad-CAM heatmap |
 | POST | `/api/predict/batch` | Grade up to 20 images (`files`) |
-| GET | `/api/history` | List inspections (`limit`, `offset`, `label`, `review_only`) |
-| GET | `/api/history/export.csv` | Download the full history as CSV |
+| GET | `/api/history` | List inspections (`limit`, `offset`, `label`, `review_only`, `status=pending\|reviewed`) |
+| GET | `/api/history/export.csv` | Download the full history as CSV, including the reviewer's answers |
+| POST | `/api/history/{id}/review` | Save the true grade a person gave: `{"label": "rotten"}`, `"not_tomato"`, or `null` to undo |
+| GET | `/api/history/{id}/image` | The saved photo of an inspection |
+| GET | `/api/review/export.zip` | Reviewed photos in one folder per true grade, plus `labels.csv` |
 | DELETE | `/api/history` | Clear the history |
 | GET | `/api/stats` | Dashboard numbers (`days` = 1–90) |
 | GET | `/api/model` | Model card |
@@ -65,7 +70,7 @@ curl -F "file=@tomato.jpg" -F "explain=true" http://localhost:7860/api/predict
 ## Run locally
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest                      # 29 automated tests
+python -m pytest                      # 38 automated tests
 uvicorn app.main:app --port 7860      # open http://localhost:7860
 ```
 
@@ -92,6 +97,8 @@ docker run -p 7860:7860 tomatograde
 |---|---|---|
 | `MODEL_PATH` | `model/tomato_grader.pt` | Trained checkpoint |
 | `DB_PATH` | `storage/history.db` | SQLite history file |
+| `SAVE_IMAGES` | `1` | Keep a copy of each uploaded photo (JPEG, 320 px short side) for review and export; `0` keeps only thumbnails |
+| `IMAGE_DIR` | `storage/images` | Where those photos are kept |
 | `REVIEW_THRESHOLD` | `0.85` | Below this confidence, a prediction is flagged for review |
 | `TOMATO_GATE` | `1` | `0` turns off the not-a-tomato gate |
 | `TOMATO_GATE_THRESHOLD` | `0.05` | Minimum ImageNet fruit-and-vegetable probability to accept an image (lower = rejects fewer images) |
@@ -105,7 +112,7 @@ Note: on free Hugging Face Spaces the disk is temporary, so history resets when 
 - Input validation: file type, 5 MB limit, corrupt images, batch size
 - Structured logging of every prediction (grade, confidence, review flag, latency)
 - Accessible charts: colorblind-checked grade colors, direct labels, hover tooltips and a table view; light and dark mode
-- 29 automated tests covering every endpoint and both architectures, using a temporary model and database
+- 38 automated tests covering every endpoint and both architectures, using a temporary model and database
 
 ## Results
 The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the [Tomato Quality Classification](https://huggingface.co/datasets/Project-AgML/tomato_quality_classification) dataset (Khatun et al., 2023, CC-BY-4.0): **1,986 real tomato photos**, split 80/20 (stratified, seed 42) into **1,588 for training** and **398 for validation**. The validation photos were never used for training.
@@ -118,6 +125,33 @@ The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the
 | Uncertain predictions | Below 85% confidence → flagged *Needs review* for a human |
 
 The accuracy is stored inside the model file and shown live on the app's **About** page. All tests run automatically on every push with GitHub Actions.
+
+## Human review loop
+*Needs review* used to be a dead end: a photo was flagged, and nothing happened next. Now the loop is closed:
+
+```
+upload ─► grade ─► confident? ── yes ─► accepted
+                       │ no
+                       ▼
+                 Review queue ─► person gives the true grade
+                       │
+          ┌────────────┴─────────────┐
+          ▼                          ▼
+  Dashboard: model vs people    Export ZIP: fresh/ rotten/ not_tomato/
+  (agreement, confusion table)  ─► merge into data/train ─► train.py
+```
+
+- **Review page:** one flagged photo at a time, with the model's grade, its confidence and why it was flagged (*low confidence* or *unusual photo*). Answer with a button or a key (`1`, `2`… for each grade, `0` for *Not a tomato*, `S` to skip). Every answer can be undone. Any inspection can also be corrected later, through the API.
+- **Measuring the model on real uploads:** the 97.5% accuracy is measured on photos like the training set. The dashboard shows how often the model agrees with people on real uploads, with confident and flagged grades kept apart. People mostly review the flagged photos, which are the hard ones, so one combined number would undersell the confident grades. The confusion table shows *which* mistakes happen, for example "model said fresh, person said rotten".
+- **New training data:** *Export reviewed photos* downloads a ZIP with one folder per true grade, the layout `train.py` reads, plus `labels.csv` with the model's grade, its confidence and the reason it was flagged. The photos a person corrected are exactly the cases the model gets wrong, such as mould on a white background. To retrain:
+
+```bash
+unzip tomatograde_reviewed_*.zip -d reviewed
+cp -r reviewed/fresh/* data/train/fresh/ && cp -r reviewed/rotten/* data/train/rotten/
+python train.py --data data --epochs 10      # not_tomato/ can become a third class later
+```
+
+Uploaded photos are stored on the server for this. Set `SAVE_IMAGES=0` if photos must not be kept, and *Clear history* deletes them.
 
 ## Known limitations
 While recording the demo video, I tested the app on photos that look different from the training data, and found two failure cases:

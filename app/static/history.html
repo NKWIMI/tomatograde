@@ -20,7 +20,11 @@
   <div class="card">
     <div class="toolbar">
       <select id="f-label" aria-label="Filter by grade"><option value="">All grades</option></select>
-      <label class="check"><input type="checkbox" id="f-review"> Needs review only</label>
+      <select id="f-status" aria-label="Filter by review status">
+        <option value="">All inspections</option><option value="flagged">Needs review</option>
+        <option value="pending">Waiting for a person</option><option value="reviewed">Reviewed by a person</option>
+      </select>
+      <a class="btn" href="/review">Open review queue →</a>
       <span class="spacer"></span>
       <a class="btn" href="/api/history/export.csv">⬇ Export CSV</a>
       <button class="btn btn-danger" id="clear">Clear history</button>
@@ -49,16 +53,18 @@ async function load() {
   const params = new URLSearchParams({ limit: PAGE, offset });
   const label = document.getElementById("f-label").value;
   if (label) params.set("label", label);
-  if (document.getElementById("f-review").checked) params.set("review_only", "true");
+  const status = document.getElementById("f-status").value;
+  if (status === "flagged") params.set("review_only", "true");
+  else if (status) params.set("status", status);
   const { total, items } = await (await fetch(`/api/history?${params}`)).json();
 
   document.getElementById("table").innerHTML = items.length ? `<div class="table-wrap"><table>
-    <thead><tr><th></th><th>#</th><th>Time</th><th>File</th><th>Grade</th><th class="right">Confidence</th><th>Status</th><th class="right">Latency</th></tr></thead>
+    <thead><tr><th></th><th>#</th><th>Time</th><th>File</th><th>Grade</th><th class="right">Confidence</th><th>Status</th><th>Person said</th><th class="right">Latency</th></tr></thead>
     <tbody>${items.map(r => `<tr>
       <td>${r.thumbnail ? `<img class="thumb" src="${r.thumbnail}" alt="">` : ""}</td>
       <td class="muted num">${r.id}</td><td>${TG.timeHTML(r.created_at)}</td>
       <td>${TG.esc(r.filename || "–")}</td><td>${TG.gradeHTML(r.label, classes)}</td>
-      <td class="right num">${TG.pct(r.confidence)}</td><td>${TG.statusHTML(r.needs_review)}</td>
+      <td class="right num">${TG.pct(r.confidence)}</td><td>${TG.statusHTML(r.needs_review)}</td><td>${TG.humanHTML(r, classes)}</td>
       <td class="right num muted">${r.latency_ms} ms</td></tr>`).join("")}</tbody></table></div>`
     : `<div class="empty"><div class="icon">🗂️</div>No inspections yet. <a href="/">Grade your first tomato</a>.</div>`;
 
@@ -68,7 +74,7 @@ async function load() {
 }
 
 document.getElementById("f-label").addEventListener("change", () => { offset = 0; load(); });
-document.getElementById("f-review").addEventListener("change", () => { offset = 0; load(); });
+document.getElementById("f-status").addEventListener("change", () => { offset = 0; load(); });
 document.getElementById("prev").addEventListener("click", () => { offset = Math.max(0, offset - PAGE); load(); });
 document.getElementById("next").addEventListener("click", () => { offset += PAGE; load(); });
 
