@@ -22,7 +22,7 @@ Open an issue that explains:
 - what you did (the page or API call, and the file type if it's an upload)
 - what happened, with the error message or a screenshot
 - what you expected
-- your setup: operating system, Python version, and whether you ran it locally, with Docker or on Hugging Face Spaces
+- your setup: operating system, Python version, and whether you ran it locally, with Docker, or on Render
 
 ## Setting up the project
 

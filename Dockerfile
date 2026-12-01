@@ -1,6 +1,6 @@
 FROM python:3.11-slim
 
-# Hugging Face Spaces runs containers as user 1000.
+# Runs as a non-root user (uid 1000, also what Hugging Face Spaces expects).
 RUN useradd -m -u 1000 user
 WORKDIR /home/user/app
 
@@ -17,6 +17,7 @@ RUN mkdir -p storage && chown user storage
 USER user
 # Download the ImageNet weights of the "is this a tomato?" gate once, at build time.
 RUN python -c "from torchvision import models; models.mobilenet_v3_large(weights=models.MobileNet_V3_Large_Weights.IMAGENET1K_V2)"
-ENV PYTHONUNBUFFERED=1 MODEL_PATH=model/tomato_grader.pt DB_PATH=storage/history.db REVIEW_THRESHOLD=0.85
+ENV PYTHONUNBUFFERED=1 MODEL_PATH=model/tomato_grader.pt DB_PATH=storage/history.db REVIEW_THRESHOLD=0.85 OMP_NUM_THREADS=1
 EXPOSE 7860
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+# Hosts such as Render choose the port through $PORT; 7860 otherwise (local Docker, Hugging Face).
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

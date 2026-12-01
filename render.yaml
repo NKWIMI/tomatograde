@@ -1,0 +1,9 @@
+# Render Blueprint: in the Render dashboard, New → Blueprint → pick this repository.
+services:
+  - type: web
+    name: tomatograde
+    runtime: docker
+    plan: free
+    branch: main
+    healthCheckPath: /health
+    autoDeploy: true

@@ -42,11 +42,11 @@ Browser (4 pages, vanilla JS) ──► FastAPI
                                     ├── /api/stats          dashboard aggregates
                                     └── /api/model, /health model card & status
                                  PyTorch model (loaded once) · SQLite history
-Packaged with Docker · deployed on Hugging Face Spaces
+Packaged with Docker · deployed on Render
 ```
 
 ## Tech stack
-Python · PyTorch · torchvision · FastAPI · SQLite · Grad-CAM · HTML/CSS/JavaScript · Docker · pytest · Hugging Face Spaces
+Python · PyTorch · torchvision · FastAPI · SQLite · Grad-CAM · HTML/CSS/JavaScript · Docker · pytest · Render
 
 ## API
 | Method | Path | Description |
@@ -86,6 +86,15 @@ python train.py --data data --epochs 10 --arch mobilenet_v3_small   # or resnet1
 ```
 This saves `model/tomato_grader.pt` with the class names and validation accuracy, which the app shows on the About page. It also calibrates the unusual-photo check and stores it in the same file.
 
+## Deploy on Render (free)
+The repository includes a [`render.yaml`](render.yaml) Blueprint:
+1. In the [Render dashboard](https://dashboard.render.com), click **New → Blueprint** and pick this GitHub repository.
+2. Render builds the Docker image (about 10 minutes the first time) and redeploys on every push to `main`.
+
+The app uses about 385 MB of memory, within the free plan's 512 MB. Free apps sleep after 15 minutes without visitors, so the first visit after that takes about a minute.
+
+The YAML header at the top of this README is for Hugging Face Spaces, where Docker apps now need a PRO subscription.
+
 ## Run with Docker
 ```bash
 docker build -t tomatograde .
@@ -104,7 +113,7 @@ docker run -p 7860:7860 tomatograde
 | `TOMATO_GATE_THRESHOLD` | `0.05` | Minimum ImageNet fruit-and-vegetable probability to accept an image (lower = rejects fewer images) |
 | `UNUSUAL_THRESHOLD` | from the checkpoint | Override the unusual-photo threshold (higher = flags fewer photos for review) |
 
-Note: on free Hugging Face Spaces the disk is temporary, so history resets when the Space restarts.
+Note: on Render's free plan the disk is temporary, so history, reviews and saved photos reset when the app restarts or redeploys. Export them first.
 
 ## Engineering details
 - Model loaded once at startup; the server stays up and reports the problem on `/health` if loading fails
