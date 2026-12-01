@@ -12,8 +12,11 @@ pinned: false
 
 [![tests](https://github.com/NKWIMI/tomatograde/actions/workflows/tests.yml/badge.svg)](https://github.com/NKWIMI/tomatograde/actions/workflows/tests.yml)
 ![validation accuracy](https://img.shields.io/badge/validation%20accuracy-97.5%25-brightgreen)
+[![live demo](https://img.shields.io/badge/live%20demo-tomatograde.onrender.com-c8321e)](https://tomatograde.onrender.com)
 
 A full-stack AI application that grades tomato quality from photos with a fine-tuned CNN (PyTorch), explains each decision with **Grad-CAM**, flags uncertain cases for human review, and keeps a searchable inspection history with a quality dashboard.
+
+**🚀 Live demo: [tomatograde.onrender.com](https://tomatograde.onrender.com)**. It's on a free server that sleeps when unused, so the first visit can take about a minute to wake up.
 
 Based on my research paper *"A Cost-Aware Comparative Study of Deep Learning Models for Industrial Tomato Quality Grading."*
 
