@@ -77,6 +77,8 @@ python -m pytest                      # 38 automated tests
 uvicorn app.main:app --port 7860      # open http://localhost:7860
 ```
 
+**On Windows**, double-click `run_tomatograde.bat`. The first time, it creates a Python environment and installs the packages (this takes a few minutes). After that, it starts the app and opens it in your browser. If the app is already running, it just opens the browser. Close its window to stop the app.
+
 ## Train the model
 One folder per grade:
 ```
