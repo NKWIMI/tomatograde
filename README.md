@@ -73,7 +73,7 @@ curl -F "file=@tomato.jpg" -F "explain=true" http://localhost:7860/api/predict
 ## Run locally
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest                      # 38 automated tests
+python -m pytest                      # 40 automated tests
 uvicorn app.main:app --port 7860      # open http://localhost:7860
 ```
 
@@ -123,10 +123,10 @@ Note: on Render's free plan the disk is temporary, so history, reviews and saved
 ## Engineering details
 - Model loaded once at startup; the server stays up and reports the problem on `/health` if loading fails
 - Grad-CAM implemented with PyTorch hooks on the last convolutional block (MobileNetV3 and ResNet18)
-- Input validation: file type, 5 MB limit, corrupt images, batch size
+- Input validation: file type, 5 MB limit (read no further than that), 50-megapixel limit, corrupt or truncated images, batch size; uploaded file names cannot run as formulas in the CSV exports
 - Structured logging of every prediction (grade, confidence, review flag, latency)
 - Accessible charts: colorblind-checked grade colors, direct labels, hover tooltips and a table view; light and dark mode
-- 38 automated tests covering every endpoint and both architectures, using a temporary model and database
+- 40 automated tests covering every endpoint and both architectures, using a temporary model and database
 
 ## Results
 The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the [Tomato Quality Classification](https://huggingface.co/datasets/Project-AgML/tomato_quality_classification) dataset (Khatun et al., 2023, CC-BY-4.0): **1,986 real tomato photos**, split 80/20 (stratified, seed 42) into **1,588 for training** and **398 for validation**. The validation photos were never used for training.

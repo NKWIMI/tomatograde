@@ -132,3 +132,24 @@ def test_old_database_is_upgraded(tmp_path):
     old = store.list(status="pending")["items"][0]
     assert old["filename"] == "old.jpg" and old["human_label"] is None and old["review_reasons"] == []
     assert store.set_review(old["id"], "rotten")["human_label"] == "rotten"
+
+
+def test_csv_exports_neutralise_formulas_in_file_names(client):
+    grade(client, name="=HYPERLINK(\"http://evil.example\",\"x\").jpg")
+    rows = list(csv.reader(io.StringIO(client.get("/api/history/export.csv").text)))
+    assert rows[1][2].startswith("'=HYPERLINK")
+    rid = int(rows[1][0])
+    client.post(f"/api/history/{rid}/review", json={"label": "rotten"})
+    z = zipfile.ZipFile(io.BytesIO(client.get("/api/review/export.zip").content))
+    labels = list(csv.reader(io.StringIO(z.read("labels.csv").decode())))
+    assert labels[1][2].startswith("'=HYPERLINK")
+
+
+def test_rejects_truncated_and_oversized_images(client, monkeypatch):
+    import app.main as main
+    r = client.post("/api/predict", files={"file": ("cut.jpg", jpeg()[:400], "image/jpeg")})
+    assert r.status_code == 400
+    monkeypatch.setattr(main, "MAX_PIXELS", 100_000)   # 800x600 = 480,000 pixels
+    r = client.post("/api/predict", files={"file": ("big.jpg", jpeg(), "image/jpeg")})
+    assert r.status_code == 413 and "800x600" in r.json()["detail"]
+    assert client.get("/api/stats").json()["total"] == 0

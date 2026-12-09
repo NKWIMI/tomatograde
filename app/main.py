@@ -15,7 +15,7 @@ from typing import Literal
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import UnidentifiedImageError
+from PIL import Image
 from pydantic import BaseModel
 
 from app.db import HistoryStore
@@ -39,6 +39,7 @@ TOMATO_GATE_THRESHOLD = float(os.getenv("TOMATO_GATE_THRESHOLD", "0.05"))
 _unusual_env = os.getenv("UNUSUAL_THRESHOLD")
 UNUSUAL_THRESHOLD = float(_unusual_env) if _unusual_env else None
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per image
+MAX_PIXELS = 50_000_000  # 50 megapixels: larger than any phone photo; stops tiny files that decode huge
 MAX_BATCH = 20
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 STATIC_DIR = Path(__file__).parent / "static"
@@ -117,14 +118,21 @@ async def _grade_upload(file: UploadFile, explain: bool) -> dict:
     grader = _grader()
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(status_code=415, detail=f"{file.filename}: please upload a JPEG, PNG or WEBP image.")
-    data = await file.read()
+    data = await file.read(MAX_UPLOAD_BYTES + 1)  # never hold more than the limit in memory
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"{file.filename}: image is too large (max 5 MB).")
+    try:
+        width, height = Image.open(io.BytesIO(data)).size  # reads the header only, not the pixels
+    except (OSError, Image.DecompressionBombError):  # not an image, or cut off before its size
+        raise HTTPException(status_code=400, detail=f"{file.filename}: not a valid image.")
+    if width * height > MAX_PIXELS:
+        raise HTTPException(status_code=413, detail=f"{file.filename}: image has too many pixels "
+                                                    f"({width}x{height}); please send a photo under 50 megapixels.")
 
     start = time.perf_counter()
     try:
         result = grader.predict(data, explain=explain, ood_threshold=UNUSUAL_THRESHOLD)
-    except UnidentifiedImageError:
+    except OSError:  # not an image, or a truncated or corrupt one
         raise HTTPException(status_code=400, detail=f"{file.filename}: not a valid image.")
 
     if result["is_tomato"] is False:  # rejected images are not graded or saved to history
@@ -207,6 +215,14 @@ def history(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
     return state["history"].list(limit=limit, offset=offset, label=label, review_only=review_only, status=status)
 
 
+def _csv_safe(value):
+    """Uploaded file names go into CSV files that people open in Excel. A cell starting with
+    = + - @ (or a tab/carriage return) would run as a formula there, so it is prefixed with '."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 @app.get("/api/history/export.csv", tags=["history"])
 def export_csv():
     rows = state["history"].all_rows()
@@ -215,7 +231,7 @@ def export_csv():
     writer.writerow(["id", "created_at_utc", "filename", "grade", "confidence", "needs_review", "latency_ms",
                      "review_reasons", "human_label", "reviewed_at_utc"])
     for r in rows:
-        writer.writerow([r["id"], r["created_at"], r["filename"], r["label"], r["confidence"],
+        writer.writerow([r["id"], r["created_at"], _csv_safe(r["filename"]), r["label"], r["confidence"],
                          r["needs_review"], r["latency_ms"], ";".join(r["review_reasons"]),
                          r["human_label"] or "", r["reviewed_at"] or ""])
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
@@ -265,7 +281,7 @@ def export_reviewed():
             arcname = f"{r['human_label']}/{r['id']}.jpg" if f else ""
             if f:
                 z.write(f, arcname)
-            w.writerow([arcname, r["id"], r["filename"], r["label"], r["confidence"], r["needs_review"],
+            w.writerow([arcname, r["id"], _csv_safe(r["filename"]), r["label"], r["confidence"], r["needs_review"],
                         ";".join(r["review_reasons"]), r["human_label"]])
         z.writestr("labels.csv", table.getvalue())
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
