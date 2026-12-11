@@ -10,6 +10,8 @@ import torch
 from PIL import Image
 from torchvision import models, transforms
 
+from app.diagnose import diagnose
+
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 
 # Same preprocessing used during training (ImageNet statistics).
@@ -185,6 +187,9 @@ class TomatoGrader:
             (None without a gate). Then no heatmap is computed and the grade is meaningless.
           - `unusual`: True when the photo looks unlike the training photos, so the grade
             deserves a human check (None when the checkpoint has no calibration).
+          - `photo_check`: problems with the photo that can make a grade unreliable
+            (too dark, blurry, tomato too small, model looking at the background), each
+            with advice, plus the measured values (see app/diagnose.py).
         """
         image = RESIZE_CROP(Image.open(io.BytesIO(image_bytes)).convert("RGB"))
         tensor = TO_TENSOR(image).unsqueeze(0)
@@ -193,7 +198,10 @@ class TomatoGrader:
             logits, features = self.logits_and_features(tensor)
         result = {**self._rank(logits, top_k), **self._tomato_check(tensor),
                   **self._unusual_check(features, ood_threshold)}
-        if not explain or result["is_tomato"] is False:
+        if result["is_tomato"] is False:
+            return result
+        if not explain:
+            result["photo_check"] = diagnose(image)
             return result
 
         # Grad-CAM: which regions of the image pushed the model toward its answer.
@@ -221,4 +229,5 @@ class TomatoGrader:
         overlay = Image.fromarray(_heat_colors(np.asarray(cam_img) / 255.0), mode="RGBA")
         blended = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
         result["heatmap"] = _to_data_url(blended)
+        result["photo_check"] = diagnose(image, np.asarray(cam_img, dtype=np.float32) / 255.0)
         return result

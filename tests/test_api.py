@@ -71,6 +71,15 @@ def test_predict_saves_to_history(client):
 def test_predict_with_explanation(client):
     r = client.post("/api/predict", files={"file": upload()}, data={"explain": "true"})
     assert r.status_code == 200 and r.json()["heatmap"].startswith("data:image/png;base64,")
+    measures = r.json()["photo_check"]["measures"]
+    assert 0 <= measures["attention_on_tomato"] <= 1  # Grad-CAM features need the heatmap
+
+
+def test_predict_names_photo_problems(client):
+    dark = upload(data=jpeg_bytes((25, 8, 6)))
+    check = client.post("/api/predict", files={"file": dark}).json()["photo_check"]
+    assert "too_dark" in [i["code"] for i in check["issues"]]
+    assert "attention_on_tomato" not in check["measures"]  # no heatmap asked for
 
 
 def test_batch_reports_bad_files_without_failing(client):

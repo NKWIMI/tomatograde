@@ -116,6 +116,12 @@ function renderResult(d) {
       <figure><img src="${previewUrl}" alt="Original photo"><figcaption>Original</figcaption></figure>
       <figure><img src="${d.heatmap}" alt="Grad-CAM heatmap"><figcaption>Where the model looked (red/yellow = most important)</figcaption></figure>
     </div>` : "";
+  const pc = d.photo_check;
+  const photoCheck = !pc ? "" : pc.issues.length
+    ? `<h3>Photo check</h3><ul class="small" style="margin:4px 0 0;padding-left:18px">${pc.issues.map(i =>
+        `<li><b>${TG.esc(i.title)}</b> ${TG.esc(i.advice)}</li>`).join("")}</ul>`
+    : `<p class="small muted" style="margin:12px 0 0">Photo check: no problems found (light, sharpness, tomato size${
+        pc.measures.attention_on_tomato !== undefined ? ", where the model looked" : ""}).</p>`;
   result.innerHTML = `
     <div class="muted small">Predicted grade</div>
     ${TG.gradeHTML(d.prediction, classes, "grade-lg")}
@@ -129,6 +135,7 @@ function renderResult(d) {
     ${d.needs_review ? `<p class="small muted" style="margin:12px 0 0">${(d.review_reasons || []).includes("unusual_photo")
         ? "This photo looks different from the photos the model was trained on, so the grade may be wrong; a person should check this tomato."
         : "The model is not confident enough; a person should check this tomato."}</p>` : ""}
+    ${photoCheck}
     ${images}`;
 }
 

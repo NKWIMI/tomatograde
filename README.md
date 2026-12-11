@@ -33,6 +33,8 @@ Based on my research paper *"A Cost-Aware Comparative Study of Deep Learning Mod
 
 **Not-a-tomato check:** images that aren't tomatoes (screenshots, logos, documents) are rejected with a clear message instead of being graded, and are not saved to the history. Tomato photos that look unlike the training photos are graded but flagged *Needs review*. See [Rejecting images that are not tomatoes](#rejecting-images-that-are-not-tomatoes).
 
+**Photo check:** when a grade may be unreliable, the grader says *why*, with advice the person taking the photo can act on: the photo is too dark, the tomato is overexposed, the photo is blurry, the tomato fills too little of the frame, or the model looked mostly at the background. See [Photo check](#photo-check-why-a-grade-may-be-unreliable).
+
 **Human-in-the-loop:** predictions below a confidence threshold (default 85%, chosen with the [threshold report](#choosing-the-review-threshold-from-data), set with `REVIEW_THRESHOLD`) are flagged *Needs review* instead of being trusted blindly. A person then gives the true grade on the **Review** page. Those answers measure the model on real uploads and become new training data: see [Human review loop](#human-review-loop).
 
 ## Architecture
@@ -73,7 +75,7 @@ curl -F "file=@tomato.jpg" -F "explain=true" http://localhost:7860/api/predict
 ## Run locally
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest                      # 40 automated tests
+python -m pytest                      # 52 automated tests
 uvicorn app.main:app --port 7860      # open http://localhost:7860
 ```
 
@@ -126,7 +128,7 @@ Note: on Render's free plan the disk is temporary, so history, reviews and saved
 - Input validation: file type, 5 MB limit (read no further than that), 50-megapixel limit, corrupt or truncated images, batch size; uploaded file names cannot run as formulas in the CSV exports
 - Structured logging of every prediction (grade, confidence, review flag, latency)
 - Accessible charts: colorblind-checked grade colors, direct labels, hover tooltips and a table view; light and dark mode
-- 40 automated tests covering every endpoint and both architectures, using a temporary model and database
+- 52 automated tests covering every endpoint, both architectures and every photo-check rule, using a temporary model and database
 
 ## Results
 The model shipped in `model/tomato_grader.pt` was trained in Google Colab on the [Tomato Quality Classification](https://huggingface.co/datasets/Project-AgML/tomato_quality_classification) dataset (Khatun et al., 2023, CC-BY-4.0): **1,986 real tomato photos**, split 80/20 (stratified, seed 42) into **1,588 for training** and **398 for validation**. The validation photos were never used for training.
@@ -166,6 +168,24 @@ python train.py --data data --epochs 10      # not_tomato/ can become a third cl
 ```
 
 Uploaded photos are stored on the server for this. Set `SAVE_IMAGES=0` if photos must not be kept, and *Clear history* deletes them.
+
+## Photo check: why a grade may be unreliable
+
+Low confidence and the unusual-photo flag say *that* a grade is doubtful. The photo check says *why*, so the person can take a better photo instead of guessing. It runs on every graded photo (`photo_check` in the API answer) and is shown under the grade.
+
+![Photo check on a dark photo](docs/photo-check.png)
+
+| Problem | How it is measured | Advice shown |
+|---|---|---|
+| Too dark | Mean brightness below 55 (of 255) | Take it again in daylight or under a brighter lamp |
+| Overexposed | More than 20% of the tomato burnt out to white (a white background alone is fine) | Avoid direct sunlight or flash on the tomato |
+| Blurry | The 100 strongest edges are weak relative to the photo's contrast | Hold the camera still and tap the tomato to focus |
+| Tomato too small | Tomato-coloured pixels (red, orange, yellow, green, brown) cover under 10% of the frame | Move closer so the tomato fills most of the frame |
+| Model looked at the background | Under 35% of the Grad-CAM attention falls on the tomato | Use a plain background with no other objects |
+
+**Grad-CAM as numbers, not just a picture.** A heatmap shows where the model looked, but someone has to interpret it. Following the idea of classifying detection errors from quantitative Grad-CAM features ([Kim et al., *Advanced Engineering Informatics* 71, 2026](https://doi.org/10.1016/j.aei.2025.104245)), the photo check turns the heatmap into measures: the share of attention on the tomato, and the number of separate hot spots (Grad-CAM ≥ 0.2) outside it. That paper compares attention with an annotated bounding box; a grader has no box, so the tomato's colour mask takes its place. These measures need the heatmap, so they appear only when *Explain the result* is ticked; the photo measures are always computed.
+
+**Limits.** The thresholds are starting values from common photography limits, tested on generated photos (see `tests/test_diagnose.py`), not tuned on a labelled set of real failed photos. Every rule is one line in `app/diagnose.py`. The next step is to tune them on the photos people review: which problems most often come with a grade the reviewer corrected.
 
 ## Known limitations
 While recording the demo video, I tested the app on photos that look different from the training data, and found two failure cases:
